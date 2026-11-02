@@ -12,8 +12,13 @@
 // Each step's result goes into the month's run record as soon as the step is
 // done, and a step that's already in the record isn't run again. So a stage
 // that fails can be rerun to pick up where it left off, and rerunning a
-// finished stage does nothing. A step that fails partway through itself (say,
-// after the first of several withdrawals) needs looking at by hand.
+// finished stage does nothing.
+//
+// A step's result is only recorded once it's done, so the steps that submit
+// transactions also journal each one in the record before submitting it (see
+// submitAndAwaitWithRetry). If the run stops after a submission, a rerun finds
+// the journaled transaction and carries on from it, rather than paying out or
+// withdrawing a second time.
 //
 // A network with no generic stake address (preview) skips the co-signed
 // withdrawal, so stage 2 can follow stage 1 straight away.
@@ -45,7 +50,9 @@ import {
   defaultRetryOptions,
   displayPreviousMonth,
   makeChangeUtxos,
-  payout,
+  buildPayout,
+  journaledAnchor,
+  submitAndAwaitWithRetry,
   payoutChangeNeeded,
   readReferences,
   readSettingsDatum,
@@ -54,6 +61,8 @@ import {
   withdrawGenericStake,
   withdrawPoolStakeRewards,
   type Blueprint,
+  type Journal,
+  type JournalEntry,
   type RetryOptions,
   type RewardBalance,
   type SwapQueryProvider,
@@ -65,6 +74,8 @@ import { applyConfig, readConfig, type NetworkConfig } from "./config.ts";
 export interface RunRecord {
   // The month being paid out, as YYYY-MM
   month: string,
+  // So that a run on one network never picks up another network's record
+  network: NetworkConfig["network"],
   // Stage 1
   makeChange?: { txId: string },
   stableWithdrawal?: { withheld: Record<string, string> },
@@ -77,6 +88,17 @@ export interface RunRecord {
   v3Withdrawal?: { withheld: Record<string, string> },
   sundaePurchase?: { sundae: string },
   payout?: { txId: string },
+  // The transactions the steps have submitted, by step and then by key
+  journal?: Record<string, JournalEntry>,
+}
+
+// The run record, if there is one, after checking it's this network's
+async function readRecord(ctx: PipelineContext): Promise<RunRecord | undefined> {
+  let record = await ctx.store.read();
+  if (record && record.network != ctx.network) {
+    throw new Error(`The run record is for ${record.network ?? "an unknown network"}, not ${ctx.network}`);
+  }
+  return record;
 }
 
 function stage1Steps(ctx: PipelineContext): (keyof RunRecord)[] {
@@ -105,6 +127,7 @@ interface ProtocolContext {
 }
 
 export interface PipelineContext {
+  network: NetworkConfig["network"],
   blaze: Blaze<Provider, Wallet>,
   provider: Provider,
   queryProvider: SwapQueryProvider,
@@ -163,10 +186,22 @@ function json(value: { toJSON(): string }): Record<string, string> {
   return JSON.parse(value.toJSON());
 }
 
+// A step's part of the journal in the run record, written to the store with
+// every entry
+function stepJournal(ctx: PipelineContext, record: RunRecord, name: keyof RunRecord): Journal {
+  return {
+    get: (key) => record.journal?.[`${name}/${key}`],
+    put: async (key, entry) => {
+      record.journal = { ...record.journal, [`${name}/${key}`]: entry };
+      await ctx.store.write(record);
+    },
+  };
+}
+
 // Stage 1. Returns the generic stake withdrawal for the co-signer to sign and
 // submit, if there is one.
 export async function runStage1(ctx: PipelineContext, month: string): Promise<Core.Transaction | undefined> {
-  let record = await ctx.store.read() ?? { month };
+  let record = await readRecord(ctx) ?? { month, network: ctx.network };
   if (record.month != month) {
     throw new Error(`The run record is for ${record.month}, not ${month}`);
   }
@@ -213,6 +248,7 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
     }
     let { withheld } = await autoWithdrawRewards({
       ...withdrawalOptions,
+      journal: stepJournal(ctx, record, "stableWithdrawal"),
       poolAddress: ctx.stable.poolAddress,
       needed: 0n,
       blueprint: ctx.v3.blueprint,
@@ -267,7 +303,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
   if (!ctx.genericStakeAddress) {
     throw new Error("There's no generic stake address in the config");
   }
-  let record = await ctx.store.read();
+  let record = await readRecord(ctx);
   if (!record?.genericStakeWithdrawal) {
     throw new Error("Stage 1 hasn't built the generic stake withdrawal yet");
   }
@@ -286,7 +322,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
 // scooper report CSV is only read if the report hasn't been built yet. Returns
 // the payout's transaction id.
 export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string) | undefined): Promise<string> {
-  let record = await ctx.store.read();
+  let record = await readRecord(ctx);
   let missing = stage1Steps(ctx).filter((name) => !record?.[name]);
   if (!record || missing.length > 0) {
     throw new Error(`Stage 1 isn't finished (missing ${missing.join(", ")})`);
@@ -346,6 +382,7 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
       references: ctx.v3.references,
       skipPools: ctx.v3.skipPools,
       stable: false,
+      journal: stepJournal(ctx, record, "v3Withdrawal"),
     });
     return { withheld: json(withheld) };
   });
@@ -365,30 +402,31 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
     return { sundae: received.get(ctx.sundaeAssetId).toString() };
   });
 
-  // Recorded as soon as it's submitted, so a rerun waits for this payout
-  // rather than making another
   let paid = await step(ctx, record, "payout", async () => {
     let yieldFarmingAmount = BigInt(purchase.sundae);
-    let tx = await payout({
+    // The SUNDAE is in the payout of the purchase order, which has settled
+    let collect = async () => [...await collectChangeMa(ctx.provider, ctx.walletAddress, payoutChangeNeeded(report, ctx.sundaeAssetId, yieldFarmingAmount), true)];
+    let journal = stepJournal(ctx, record, "payout");
+    // Every attempt spends the first change utxo, as journaled, so the
+    // payout can only ever land once
+    let anchor = await journaledAnchor(journal, "0", async () => (await collect())[0]);
+    let build = async () => buildPayout({
       blaze: ctx.blaze,
-      // The SUNDAE is in the payout of the purchase order, which has settled
-      changeUtxos: await collectChangeMa(ctx.provider, ctx.walletAddress, payoutChangeNeeded(report, ctx.sundaeAssetId, yieldFarmingAmount), true),
+      changeUtxos: [anchor, ...(await collect()).filter((u) => u.input().toCbor() != anchor.input().toCbor())],
       report,
       tokenHoldersDestination: ctx.tokenHoldersDestination,
       yieldFarmingDestination: ctx.yieldFarmingDestination,
       yieldFarmingAmount,
       scooperPayments: payments,
-      approve: ctx.retry.approve,
+      approve: undefined,
       addresses,
       txLogDir: ctx.txLogDir,
       sundaeAssetId: ctx.sundaeAssetId,
       month: record.month,
     });
+    let tx = await submitAndAwaitWithRetry(ctx.blaze, ctx.retry, anchor, build, { journal, key: "0", plan: {} });
     return { txId: tx.getId() };
   });
-  if (!(await ctx.provider.awaitTransactionConfirmation(Core.TransactionId(paid.txId), ctx.retry.confirmationTimeoutMs))) {
-    throw new Error(`The payout ${paid.txId} was submitted but isn't confirmed yet; check it on chain before doing anything else`);
-  }
   console.log(`Paid out ${record.month} in ${paid.txId}`);
   return paid.txId;
 }
@@ -414,6 +452,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
   };
   let approve = await cliApprover(!!argv.forceSubmit);
   return {
+    network: config.network,
     blaze,
     provider,
     queryProvider: new QueryProviderSundaeSwap(argv.mainnet ? "mainnet" : "preview"),

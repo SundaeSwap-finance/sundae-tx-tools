@@ -20,6 +20,7 @@ import {
   ContentionProvider,
   FakeQueryProvider,
   FakeScooper,
+  Killed,
   STABLE_FEES,
   STABLE_TOKEN,
   blueprint,
@@ -118,6 +119,7 @@ async function makeMonth(): Promise<Month> {
 
   let saved: RunRecord | undefined = undefined;
   let ctx: PipelineContext = {
+    network: "preview",
     blaze,
     provider,
     queryProvider: query,
@@ -180,6 +182,11 @@ function v3Fees(month: Month): bigint {
   return month.emulator.utxos()
     .filter((u) => u.output().address().toBech32() == month.ctx.v3.poolAddress)
     .reduce((n, u) => n + decodePoolDatum(decoder(fromHex(u.output().datum()!.asInlineData()!.toCbor()))).protocolFees, 0n);
+}
+
+// A pool fee withdrawal pays the pool back first
+function isWithdrawalFrom(tx: Transaction, poolAddress: string): boolean {
+  return tx.body().outputs()[0]?.address().toBech32() == poolAddress;
 }
 
 async function runMonth(month: Month): Promise<string> {
@@ -265,6 +272,80 @@ describe("the monthly revenue run", () => {
     expect(month.record()!.payout).toBeDefined();
   });
 
+  it("doesn't withdraw a pool's fees twice when a v3 withdrawal fails partway", async () => {
+    await coSign(month, await runStage1(month.ctx, "2026-10"));
+    let feesBefore = v3Fees(month);
+    // Decline the second v3 withdrawal, after the first has landed
+    let v3Withdrawals = 0;
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.v3.poolAddress) && ++v3Withdrawals == 2);
+    await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/Aborted/);
+    expect(v3Fees(month)).toBeLessThan(feesBefore);
+
+    month.ctx.retry.approve = async () => true;
+    await runStage2(month.ctx, () => CSV);
+    let report = JSON.parse(month.record()!.report!);
+    expect(feesBefore - v3Fees(month)).toBe(BigInt(report.payments.protocolFeesNeeded));
+  });
+
+  it("keeps what the first stable withdrawals withheld when the step fails partway", async () => {
+    let stableWithdrawals = 0;
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.stable.poolAddress) && ++stableWithdrawals == 2);
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/Aborted/);
+
+    month.ctx.retry.approve = async () => true;
+    await runStage1(month.ctx, "2026-10");
+    // Both pools' tokens are withheld (at the 1/1 allowance, all of them), so
+    // the conversion sells both
+    expect(month.record()!.stableWithdrawal!.withheld[STABLE_TOKEN]).toBe(String(2n * STABLE_FEES[2]));
+  });
+
+  // The process is killed right after a submission, with the transaction
+  // either on chain or still in the mempool, and the stage is run again
+  for (let crash of ["crash", "crashPending"] as const) {
+    describe(`when killed after submitting (${crash})`, () => {
+      // Kill the run after submitting the nth transaction that passes the test
+      function killAt(test: (tx: Transaction) => boolean, n: number) {
+        let seen = 0;
+        month.ctx.retry.approve = async (tx) => {
+          if (test(tx) && ++seen == n) {
+            month.provider.script = [crash];
+          }
+          return true;
+        };
+      }
+
+      it("doesn't withdraw the v3 fees again", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        let feesBefore = v3Fees(month);
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.v3.poolAddress), 2);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        await runStage2(month.ctx, () => CSV);
+        let report = JSON.parse(month.record()!.report!);
+        expect(feesBefore - v3Fees(month)).toBe(BigInt(report.payments.protocolFeesNeeded));
+      });
+
+      it("keeps what the stable withdrawal withheld", async () => {
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.stable.poolAddress), 2);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.record()!.stableWithdrawal!.withheld[STABLE_TOKEN]).toBe(String(2n * STABLE_FEES[2]));
+      });
+
+      it("doesn't pay out twice", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        killAt((tx) => !!tx.auxiliaryData(), 1);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        let payoutId = await runStage2(month.ctx, () => CSV);
+        let payouts = month.provider.submissions.filter((tx) => tx.auxiliaryData() && month.provider.landed.has(tx.getId()));
+        // A rebuild identical to the pending payout has the same id
+        expect([...new Set(payouts.map((tx) => tx.getId()))]).toEqual([payoutId]);
+      });
+    });
+  }
+
   it("rebuilds a generic stake withdrawal that can no longer land", async () => {
     let stale = await runStage1(month.ctx, "2026-10");
     // An epoch passes before the co-signer submits, and the balance grows
@@ -345,6 +426,24 @@ describe("the monthly revenue run", () => {
   it("won't continue another month's run", async () => {
     await runStage1(month.ctx, "2026-10");
     await expect(runStage1(month.ctx, "2026-11")).rejects.toThrow(/for 2026-10, not 2026-11/);
+  });
+
+  it("won't continue another network's run", async () => {
+    let genericTx = await runStage1(month.ctx, "2026-10");
+    let submitted = month.provider.submissions.length;
+    month.ctx.network = "mainnet";
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/for preview, not mainnet/);
+    await coSign(month, genericTx);
+    await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/for preview, not mainnet/);
+    await expect(rebuildGenericStakeWithdrawal(month.ctx)).rejects.toThrow(/for preview, not mainnet/);
+    // Only the co-signer's submission
+    expect(month.provider.submissions.length).toBe(submitted + 1);
+  });
+
+  it("won't continue a run whose record doesn't say its network", async () => {
+    // As written before records said their network
+    await month.ctx.store.write({ month: "2026-10", makeChange: { txId: "00".repeat(32) } } as any);
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/for an unknown network, not preview/);
   });
 });
 

@@ -256,10 +256,13 @@ async function findChange(provider: Provider, address: Core.Address, amount: big
 }
 
 // Collect many change utxos each having a minimum amount
-async function findChangeMany(provider: Provider, address: Core.Address, amount: bigint, count: bigint): Promise<Core.TransactionUnspentOutput[]> {
+async function findChangeMany(provider: Provider, address: Core.Address, amount: bigint, count: bigint, exclude: Core.TransactionUnspentOutput[] = []): Promise<Core.TransactionUnspentOutput[]> {
   const utxos = await provider.getUnspentOutputs(address);
   let change = [];
   for (const utxo of utxos) {
+    if (exclude.some((e) => e.input().toCbor() == utxo.input().toCbor())) {
+      continue;
+    }
     // Skip utxos with assets
     let ma = utxo.output().amount().multiasset();
     if (ma != undefined && ma.size > 0) {
@@ -2501,6 +2504,40 @@ function spendsInput(tx: Transaction, input: TransactionInput): boolean {
   );
 }
 
+// A durable record of the transactions a run submits, so that if the process
+// stops after submitting one, a rerun finds it instead of submitting another.
+// Each entry is one transaction's attempts, all spending the same anchor.
+export interface Journal {
+  get(key: string): JournalEntry | undefined,
+  put(key: string, entry: JournalEntry): Promise<void>,
+}
+
+export interface JournalEntry {
+  // The anchor utxo, as CBOR
+  anchor: string,
+  // Every attempt that may have been submitted, as CBOR
+  attempts: string[],
+  // Whatever the caller needs to rebuild the transaction
+  plan: Record<string, string>,
+}
+
+// The anchor of a transaction that an earlier run started, or else the given
+// one
+export function journaledAnchor(journal: Journal | undefined, key: string, anchor: () => Promise<Core.TransactionUnspentOutput>): Promise<Core.TransactionUnspentOutput> {
+  let entry = journal?.get(key);
+  if (entry) {
+    return Promise.resolve(Core.TransactionUnspentOutput.fromCbor(Core.HexBlob(entry.anchor)));
+  }
+  return anchor();
+}
+
+// Where submitAndAwaitWithRetry keeps its attempts: the entry under `key`
+export interface AttemptLog {
+  journal: Journal,
+  key: string,
+  plan: Record<string, string>,
+}
+
 // Builds, submits and waits for a transaction, rebuilding and resubmitting
 // until one attempt is confirmed on chain. This takes a *builder* so that each
 // attempt picks up the current state of any contended input, e.g. a pool that a
@@ -2512,12 +2549,27 @@ function spendsInput(tx: Transaction, input: TransactionInput): boolean {
 // retry can't also land, and we find the earlier one before the next rebuild.
 // A built transaction that doesn't spend the anchor is a bug in the builder, so
 // it fails immediately instead of being retried.
-export async function submitAndAwaitWithRetry(blaze: Blaze<Provider, Wallet>, options: RetryOptions, anchor: TransactionInput, buildTx: () => Promise<Transaction>): Promise<Transaction> {
-  let attempts: { tx: Transaction, id: string }[] = [];
+//
+// With a log, each attempt is journaled before it's submitted, and the
+// attempts of an earlier run are carried on with, so the same holds across a
+// rerun. The caller must use the journaled anchor (see journaledAnchor).
+export async function submitAndAwaitWithRetry(blaze: Blaze<Provider, Wallet>, options: RetryOptions, anchor: Core.TransactionUnspentOutput, buildTx: () => Promise<Transaction>, log?: AttemptLog): Promise<Transaction> {
+  let earlier = log?.journal.get(log.key)?.attempts ?? [];
+  let attempts: { tx: Transaction, id: string }[] = earlier.map((cbor) => {
+    let tx = Transaction.fromCbor(Core.TxCBOR(cbor));
+    return { tx, id: tx.getId() };
+  });
+  for (let { tx } of attempts) {
+    if (!spendsInput(tx, anchor.input())) {
+      throw new Error(`Journaled attempt ${tx.getId()} doesn't spend the anchor input ${anchor.input().transactionId()}#${anchor.input().index()}`);
+    }
+  }
   let lastError: unknown = undefined;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     if (attempt > 1) {
       await delay(options.retryDelayMs);
+    }
+    if (attempts.length > 0) {
       let landed = await findConfirmed(blaze.provider, attempts);
       if (landed) {
         console.log(`Earlier attempt ${landed.getId()} was confirmed`);
@@ -2533,8 +2585,8 @@ export async function submitAndAwaitWithRetry(blaze: Blaze<Provider, Wallet>, op
       lastError = error;
       continue;
     }
-    if (!spendsInput(tx, anchor)) {
-      throw new Error(`Retried transaction ${tx.getId()} doesn't spend the anchor input ${anchor.transactionId()}#${anchor.index()}`);
+    if (!spendsInput(tx, anchor.input())) {
+      throw new Error(`Retried transaction ${tx.getId()} doesn't spend the anchor input ${anchor.input().transactionId()}#${anchor.input().index()}`);
     }
     await blaze.signTransaction(tx);
 
@@ -2542,16 +2594,25 @@ export async function submitAndAwaitWithRetry(blaze: Blaze<Provider, Wallet>, op
       throw new Error("Aborted by operator");
     }
 
-    let id;
+    // Journaled before it's submitted: a submission that seems to fail may
+    // still have reached a node, so it counts as an attempt either way
+    let id = tx.getId();
+    attempts.push({ tx, id });
+    if (log) {
+      await log.journal.put(log.key, {
+        anchor: anchor.toCbor(),
+        attempts: attempts.map((a) => a.tx.toCbor()),
+        plan: log.plan,
+      });
+    }
     try {
-      id = await blaze.submitTransaction(tx);
+      await blaze.submitTransaction(tx);
     } catch (error) {
       console.log(`Attempt ${attempt}: submission failed: ${error}`);
       lastError = error;
       continue;
     }
     console.log(`Submitted (${id})...`);
-    attempts.push({ tx, id });
 
     if (await blaze.provider.awaitTransactionConfirmation(id, options.confirmationTimeoutMs)) {
       console.log(`Confirmed ${id}`);
@@ -2750,6 +2811,9 @@ interface AutoWithdrawOptions {
   stable: boolean | undefined,
   // Idents of pools not to withdraw from
   skipPools: string[],
+  // Where to journal the withdrawals, so a rerun finishes the ones this run
+  // started instead of planning them again
+  journal?: Journal,
 }
 
 // A references file is a JSON list of { txHash, index } pointing at the utxos
@@ -3082,7 +3146,7 @@ export async function doPayout(argv: any) {
 // Submits the transaction that buildTx makes and waits for it to confirm (see
 // submitAndAwaitWithRetry), or in a dry run, builds it once and prints it to be
 // signed and submitted elsewhere
-async function submitOrPrint(blaze: Blaze<Provider, Wallet>, retry: RetryOptions | undefined, anchor: TransactionInput, txLogDir: string, label: string, buildTx: () => Promise<Transaction>): Promise<Transaction> {
+async function submitOrPrint(blaze: Blaze<Provider, Wallet>, retry: RetryOptions | undefined, anchor: Core.TransactionUnspentOutput, txLogDir: string, label: string, buildTx: () => Promise<Transaction>): Promise<Transaction> {
   if (retry) {
     return await submitAndAwaitWithRetry(blaze, retry, anchor, buildTx);
   }
@@ -3145,7 +3209,7 @@ export async function withdrawGenericStake(options: WithdrawGenericStakeOptions)
   await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
   let change = await findChange(options.provider, options.walletAddress, 2_000_000n);
 
-  let tx = await submitOrPrint(options.blaze, options.retry, change.input(), options.txLogDir, "withdraw-generic-stake", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-generic-stake", async () => {
     // Looked up on every attempt, since the balance changes each epoch
     let withdrawn = await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
     const tx = options.blaze.newTransaction();
@@ -3231,7 +3295,7 @@ export async function withdrawPoolStakeRewards(options: WithdrawPoolStakeRewards
   // Spent by every attempt, and the collateral
   let change = await findChange(options.provider, options.walletAddress, 5_000_000n);
 
-  let tx = await submitOrPrint(options.blaze, options.retry, change.input(), options.txLogDir, "withdraw-sundae-stake", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-sundae-stake", async () => {
     // Looked up on every attempt, since the balance changes each epoch
     let withdrawn = await balanceToWithdraw(options.rewardBalance, options.stakeAddress, POOL_STAKE_TREASURY_AMOUNT);
     const tx = options.blaze.newTransaction();
@@ -3331,7 +3395,7 @@ export function payoutChangeNeeded(report: Report, sundaeAssetId: string, yieldF
   return need;
 }
 
-export async function payout(options: BuildPayoutOptions): Promise<Transaction> {
+export async function buildPayout(options: BuildPayoutOptions): Promise<Transaction> {
   const tx = options.blaze.newTransaction();
 
   for (const change of options.changeUtxos) {
@@ -3417,7 +3481,11 @@ export async function payout(options: BuildPayoutOptions): Promise<Transaction> 
       throw new Error(`Payout output ${i} would pay ${outputs[i].amount().coin()} instead of ${expected[i]}`);
     }
   }
+  return completed;
+}
 
+export async function payout(options: BuildPayoutOptions): Promise<Transaction> {
+  let completed = await buildPayout(options);
   if (!options.approve) {
     if (options.txLogDir) {
       let txid = completed.getId();
@@ -3539,7 +3607,7 @@ const CHANGE_MARGIN = 5_000_000n;
 export async function makeChangeUtxos(options: MakeChangeUtxosOptions): Promise<Core.TransactionUnspentOutput[]> {
   let inputs = await collectChangeAllowingAssets(options.provider, options.walletAddress, options.count * options.amount + CHANGE_MARGIN);
 
-  let tx = await submitOrPrint(options.blaze, options.retry, inputs[0].input(), options.txLogDir, "make-change", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, inputs[0], options.txLogDir, "make-change", async () => {
     const tx = options.blaze.newTransaction();
     for (const input of inputs) {
       tx.addInput(input);
@@ -3565,6 +3633,16 @@ async function doMakeChangeUtxos(argv: any) {
   });
 }
 
+// One pool's withdrawal, and the change that pays for it and anchors it
+interface WithdrawalJob {
+  ident: string,
+  amount: bigint,
+  // Stable pools only
+  amountA: bigint,
+  amountB: bigint,
+  change: Core.TransactionUnspentOutput,
+}
+
 export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise<{ change: Core.TransactionUnspentOutput[], rewards: Core.TransactionUnspentOutput[], withheld: Multiasset }> {
   // 1. 'queryPools': Compute optimal set of pools to withdraw from:
   //   a. Query all withdrawable pools
@@ -3572,19 +3650,21 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
   //   c. Select prefix that satisfies needed amount of funds, call the length of this prefix N
   // 2. 'findChangeMany': Provision N change utxos in our wallet
   // 3. For each pool, build and submit a withdrawal TX using the `i`th change utxo (disabling automatic change selection), retrying if the submission fails due to scooper contention, until the withdrawal is confirmed on chain (see submitAndAwaitWithRetry).
-  
-  let todo;
-  let change;
-  if (options.todo) {
-    todo = options.todo.pools;
-    change = options.todo.change;
-  } else {
-    if (options.stable) {
-      todo = await queryStablePools(options.provider, options.poolAddress, options.skipPools);
-    } else {
-      todo = await queryPools(options.provider, options.poolAddress, options.needed, options.skipPools);
-    }
-    change = await findChangeMany(options.provider, options.walletAddress, 7_000_000n, BigInt(todo.length));
+  //
+  // With a journal, the withdrawals an earlier run journaled are finished
+  // first, exactly as they were planned, and only what's left is planned
+  // afresh, so a rerun never withdraws the same fees twice.
+
+  let resumed: WithdrawalJob[] = [];
+  for (let i = 0; options.journal?.get(`${i}`); i++) {
+    let entry = options.journal.get(`${i}`)!;
+    resumed.push({
+      ident: entry.plan.pool,
+      amount: BigInt(entry.plan.amount),
+      amountA: BigInt(entry.plan.amountA),
+      amountB: BigInt(entry.plan.amountB),
+      change: Core.TransactionUnspentOutput.fromCbor(Core.HexBlob(entry.anchor)),
+    });
   }
 
   let settingsSpend = options.blueprint.settingsSpend;
@@ -3616,9 +3696,8 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
   let rewards = [];
   let withheld = new Multiasset();
 
-  for (let i = 0; i < todo.length; i++) {
-    let thisChange = change[i];
-    let targetPool = todo[i].pool.utxo;
+  let withdraw = async (job: WithdrawalJob, i: number) => {
+    let thisChange = job.change;
     let withdrawOptions: BuildWithdrawPoolRewards | BuildWithdrawStablePoolRewards | undefined = undefined;
     if (options.stable) {
       withdrawOptions = {
@@ -3626,11 +3705,11 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         provider: options.provider,
         settings: settings,
         change: thisChange,
-        targetPool: todo[i].pool.ident.toString("hex"),
+        targetPool: job.ident,
         signers: options.signers,
-        withdrawnAmountFlat: todo[i].amount,
-        withdrawnAmountA: todo[i].amountA,
-        withdrawnAmountB: todo[i].amountB,
+        withdrawnAmountFlat: job.amount,
+        withdrawnAmountA: job.amountA,
+        withdrawnAmountB: job.amountB,
         remainingAmountFlat: undefined,
         remainingAmountA: undefined,
         remainingAmountB: undefined,
@@ -3651,9 +3730,9 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         provider: options.provider,
         settings: settings,
         change: thisChange,
-        targetPool: todo[i].pool.ident.toString("hex"),
+        targetPool: job.ident,
         signers: options.signers,
-        withdrawnAmount: todo[i].amount,
+        withdrawnAmount: job.amount,
         remainingAmount: undefined,
         allowance: settingsDatum.treasuryAllowance,
         withheldAddress: options.withheldAddress,
@@ -3677,7 +3756,12 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
     let tx;
     if (options.retry) {
       // Every attempt for this pool spends thisChange, so at most one can land
-      tx = await submitAndAwaitWithRetry(options.blaze, options.retry, thisChange.input(), buildTx);
+      let log = options.journal && {
+        journal: options.journal,
+        key: `${i}`,
+        plan: { pool: job.ident, amount: job.amount.toString(), amountA: job.amountA.toString(), amountB: job.amountB.toString() },
+      };
+      tx = await submitAndAwaitWithRetry(options.blaze, options.retry, thisChange, buildTx, log);
     } else {
       tx = await buildTx();
       console.log(`Please sign and submit this transaction: ${tx.toCbor()}`);
@@ -3703,8 +3787,41 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
       withheld.addCardanoSdkValue(output.output().amount());
     }
     withheld.addAsset("", tx.body().fee() - thisChange.output().amount().coin());
-    totalWithdrawn += todo[i].amount;
+    totalWithdrawn += job.amount;
     console.log(`Total withdrawn so far: ${totalWithdrawn}`);
+  };
+
+  for (let i = 0; i < resumed.length; i++) {
+    console.log(`Finishing withdrawal ${i} from pool ${resumed[i].ident}, journaled by an earlier run`);
+    await withdraw(resumed[i], i);
+  }
+
+  let todo;
+  let change;
+  if (options.todo) {
+    todo = options.todo.pools;
+    change = options.todo.change;
+  } else {
+    if (options.stable) {
+      // The pools already withdrawn from hold only the flat fee they keep, so
+      // they're left out
+      todo = await queryStablePools(options.provider, options.poolAddress, options.skipPools);
+    } else {
+      let needed = options.needed - totalWithdrawn;
+      todo = needed > 0n ? await queryPools(options.provider, options.poolAddress, needed, options.skipPools) : [];
+    }
+    // The indexer may not have caught up with the resumed withdrawals yet
+    change = await findChangeMany(options.provider, options.walletAddress, 7_000_000n, BigInt(todo.length), resumed.map((job) => job.change));
+  }
+
+  for (let i = 0; i < todo.length; i++) {
+    await withdraw({
+      ident: todo[i].pool.ident.toString("hex"),
+      amount: todo[i].amount,
+      amountA: todo[i].amountA ?? 0n,
+      amountB: todo[i].amountB ?? 0n,
+      change: change[i],
+    }, resumed.length + i);
   }
   return {
     change: withdrawnChange,

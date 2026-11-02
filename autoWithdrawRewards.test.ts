@@ -316,7 +316,7 @@ describe("submitAndAwaitWithRetry", () => {
     };
 
     let retry = { approve: async () => true, maxAttempts: 10, retryDelayMs: 0, confirmationTimeoutMs: 0 };
-    await expect(submitAndAwaitWithRetry(world.blaze, retry, change[0].input(), buildTx)).rejects.toThrow(/doesn't spend the anchor input/);
+    await expect(submitAndAwaitWithRetry(world.blaze, retry, change[0], buildTx)).rejects.toThrow(/doesn't spend the anchor input/);
     // Only the first, dropped attempt was submitted
     expect(world.provider.submissions.length).toBe(1);
   });

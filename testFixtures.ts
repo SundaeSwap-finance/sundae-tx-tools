@@ -54,7 +54,15 @@ export type SubmitBehavior =
   // Accepted by the node, but never makes it into a block
   | "drop"
   // Lands on chain, but the next two confirmation checks don't see it
-  | "confirmLate";
+  | "confirmLate"
+  // Lands on chain, and then the process is killed while waiting for it
+  | "crash"
+  // Reaches the mempool, and then the process is killed while waiting for
+  // it. It lands just before the next submission.
+  | "crashPending";
+
+// What a test sees when the process is killed
+export class Killed extends Error {}
 
 // A copy of a pool output with SCOOP_FEE more fees, as a scoop would leave it
 export function scoopV3Pool(output: TransactionOutput): TransactionOutput {
@@ -111,25 +119,50 @@ export class ContentionProvider extends EmulatorProvider {
   private hiddenChecks = new Map<string, number>();
   private stale = new Map<string, { utxo: TransactionUnspentOutput, remaining: number }>();
 
+  private pending: Transaction | undefined = undefined;
+  private killed = false;
+
   async postTransactionToChain(tx: Transaction): Promise<TransactionId> {
+    if (this.pending) {
+      let pending = this.pending;
+      this.pending = undefined;
+      await this.land(pending);
+    }
     this.submissions.push(tx);
     let behavior = this.script.shift() ?? "normal";
+    if (behavior == "crashPending") {
+      this.pending = tx;
+      this.killed = true;
+      return tx.getId();
+    }
+    if (behavior == "crash") {
+      this.killed = true;
+    }
     if (behavior == "scoopFirst") {
       this.scoopPoolsSpentBy(tx);
     }
     if (behavior == "drop") {
       return tx.getId();
     }
-    let id = await super.postTransactionToChain(tx);
-    this.emulator.stepForwardBlock();
-    this.landed.add(id);
+    let id = await this.land(tx);
     if (behavior == "confirmLate") {
       this.hiddenChecks.set(id, 2);
     }
     return id;
   }
 
+  private async land(tx: Transaction): Promise<TransactionId> {
+    let id = await super.postTransactionToChain(tx);
+    this.emulator.stepForwardBlock();
+    this.landed.add(id);
+    return id;
+  }
+
   async awaitTransactionConfirmation(txId: TransactionId, _timeout?: number): Promise<boolean> {
+    if (this.killed) {
+      this.killed = false;
+      throw new Killed(`Killed while waiting for ${txId}`);
+    }
     let hidden = this.hiddenChecks.get(txId) ?? 0;
     if (hidden > 0) {
       this.hiddenChecks.set(txId, hidden - 1);
