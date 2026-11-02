@@ -3146,9 +3146,9 @@ export async function doPayout(argv: any) {
 // Submits the transaction that buildTx makes and waits for it to confirm (see
 // submitAndAwaitWithRetry), or in a dry run, builds it once and prints it to be
 // signed and submitted elsewhere
-async function submitOrPrint(blaze: Blaze<Provider, Wallet>, retry: RetryOptions | undefined, anchor: Core.TransactionUnspentOutput, txLogDir: string, label: string, buildTx: () => Promise<Transaction>): Promise<Transaction> {
+async function submitOrPrint(blaze: Blaze<Provider, Wallet>, retry: RetryOptions | undefined, anchor: Core.TransactionUnspentOutput, txLogDir: string, label: string, log: AttemptLog | undefined, buildTx: () => Promise<Transaction>): Promise<Transaction> {
   if (retry) {
-    return await submitAndAwaitWithRetry(blaze, retry, anchor, buildTx);
+    return await submitAndAwaitWithRetry(blaze, retry, anchor, buildTx, log);
   }
   let tx = await buildTx();
   if (txLogDir) {
@@ -3209,7 +3209,7 @@ export async function withdrawGenericStake(options: WithdrawGenericStakeOptions)
   await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
   let change = await findChange(options.provider, options.walletAddress, 2_000_000n);
 
-  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-generic-stake", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-generic-stake", undefined, async () => {
     // Looked up on every attempt, since the balance changes each epoch
     let withdrawn = await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
     const tx = options.blaze.newTransaction();
@@ -3267,14 +3267,19 @@ export interface WithdrawPoolStakeRewardsOptions {
   // Undefined means a dry run: build the withdrawal without submitting it
   retry: RetryOptions | undefined,
   txLogDir: string,
+  // Where to journal the withdrawal, so a rerun finds one that landed
+  journal?: Journal,
 }
 
 // Withdraw the whole reward balance of the pool stake script, paying the
 // treasury in the settings its share (see poolStakeTreasuryShare) and the rest
 // to the withheld address
 export async function withdrawPoolStakeRewards(options: WithdrawPoolStakeRewardsOptions): Promise<WithdrawStakeResult> {
-  // Fail now rather than after every retry
-  await balanceToWithdraw(options.rewardBalance, options.stakeAddress, POOL_STAKE_TREASURY_AMOUNT);
+  // Fail now rather than after every retry, unless an earlier run journaled a
+  // withdrawal, which may already have emptied the balance
+  if (!options.journal?.get("0")) {
+    await balanceToWithdraw(options.rewardBalance, options.stakeAddress, POOL_STAKE_TREASURY_AMOUNT);
+  }
 
   const settingsAddress = new Core.Address({
     type: Core.AddressType.EnterpriseScript,
@@ -3293,9 +3298,10 @@ export async function withdrawPoolStakeRewards(options: WithdrawPoolStakeRewards
   let treasuryAddress = Core.Address.fromBytes(Core.HexBlob(settingsDatum.treasuryAddress.bytes(options.provider.network)));
 
   // Spent by every attempt, and the collateral
-  let change = await findChange(options.provider, options.walletAddress, 5_000_000n);
+  let change = await journaledAnchor(options.journal, "0", () => findChange(options.provider, options.walletAddress, 5_000_000n));
+  let log = options.journal && { journal: options.journal, key: "0", plan: {} };
 
-  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-sundae-stake", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-sundae-stake", log, async () => {
     // Looked up on every attempt, since the balance changes each epoch
     let withdrawn = await balanceToWithdraw(options.rewardBalance, options.stakeAddress, POOL_STAKE_TREASURY_AMOUNT);
     const tx = options.blaze.newTransaction();
@@ -3607,7 +3613,7 @@ const CHANGE_MARGIN = 5_000_000n;
 export async function makeChangeUtxos(options: MakeChangeUtxosOptions): Promise<Core.TransactionUnspentOutput[]> {
   let inputs = await collectChangeAllowingAssets(options.provider, options.walletAddress, options.count * options.amount + CHANGE_MARGIN);
 
-  let tx = await submitOrPrint(options.blaze, options.retry, inputs[0], options.txLogDir, "make-change", async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, inputs[0], options.txLogDir, "make-change", undefined, async () => {
     const tx = options.blaze.newTransaction();
     for (const input of inputs) {
       tx.addInput(input);
@@ -4237,30 +4243,92 @@ interface OrderOptions {
   pollIntervalMs: number,
   maxPolls: number,
   sleep: (ms: number) => Promise<void>,
+  // Where to journal the order transactions and their payouts (see orderRound)
+  journal?: Journal,
 }
 
 // Submit the given order transactions, wait for them to confirm, then wait for
 // every order to be scooped. Orders are recognized by the identifier in their
 // payout's inline datum. Returns the value of each payout; identifiers of the
 // settled orders are added to settledOrders.
-async function settleOrders(options: OrderOptions, txs: Transaction[], identifiers: Set<string>, settledOrders: Set<string>): Promise<Core.Value[]> {
-  let { blaze, provider } = options;
-  for (let completed of txs) {
-    await blaze.signTransaction(completed);
-    if (!(await options.approve(completed))) {
-      throw new Error("Aborted: not all list-order transactions were submitted");
+// An order transaction, the identifiers its orders' payouts carry, and an
+// input it spends
+interface OrderBatch {
+  tx: Transaction,
+  identifiers: Set<string>,
+  anchor: Core.TransactionUnspentOutput,
+}
+
+// Places one transaction's orders and waits for them all to settle, returning
+// their payouts, or undefined if `build` finds nothing to order.
+//
+// With a journal, the signed transaction is journaled under `key` before it's
+// submitted, and the payouts once the orders settle. A rerun then carries on
+// with the journaled transaction instead of building another: it resubmits it
+// if it hasn't landed (the same transaction can only land once) and waits for
+// the same orders, or returns their payouts if they had already settled. The
+// payouts are journaled because a later round may have spent them since.
+async function orderRound(options: OrderOptions, key: string, settledOrders: Set<string>, build: () => Promise<OrderBatch | undefined>): Promise<Core.Value[] | undefined> {
+  let { blaze, provider, journal } = options;
+  let entry = journal?.get(key);
+  if (entry?.plan.payouts) {
+    for (let identifier of entry.plan.identifiers.split(",")) {
+      settledOrders.add(identifier);
     }
-    await blaze.submitTransaction(completed);
-    console.log(`Submitted ${completed.getId()}`);
+    console.log(`Orders ${entry.plan.identifiers} settled in an earlier run`);
+    return JSON.parse(entry.plan.payouts).map((cbor: string) => Core.Value.fromCbor(Core.HexBlob(cbor)));
   }
 
-  let confirmations = await Promise.all(txs.map((completed) =>
-    provider.awaitTransactionConfirmation(completed.getId(), options.confirmationTimeoutMs)));
-  if (!confirmations.every(c => c === true)) {
-    throw new Error("Not all list-order transactions have settled");
+  let tx: Transaction;
+  let identifiers: Set<string>;
+  if (entry) {
+    tx = Transaction.fromCbor(Core.TxCBOR(entry.attempts[0]));
+    identifiers = new Set(entry.plan.identifiers.split(","));
+    console.log(`Carrying on with order transaction ${tx.getId()}, journaled by an earlier run`);
+  } else {
+    let batch = await build();
+    if (!batch) {
+      return undefined;
+    }
+    tx = batch.tx;
+    identifiers = batch.identifiers;
+    await blaze.signTransaction(tx);
+    entry = { anchor: batch.anchor.toCbor(), attempts: [], plan: { identifiers: [...identifiers].join(",") } };
+  }
+
+  let resubmitting = entry.attempts.length > 0;
+  if (!(resubmitting && await provider.awaitTransactionConfirmation(tx.getId()))) {
+    if (!(await options.approve(tx))) {
+      throw new Error("Aborted: not all list-order transactions were submitted");
+    }
+    if (!resubmitting) {
+      entry.attempts = [tx.toCbor()];
+      await journal?.put(key, entry);
+    }
+    try {
+      await blaze.submitTransaction(tx);
+      console.log(`Submitted ${tx.getId()}`);
+    } catch (error) {
+      if (!resubmitting) {
+        throw error;
+      }
+      console.log(`Resubmitting ${tx.getId()} failed, so it may already be on its way: ${error}`);
+    }
+    if (!(await provider.awaitTransactionConfirmation(tx.getId(), options.confirmationTimeoutMs))) {
+      throw new Error("Not all list-order transactions have settled");
+    }
   }
   console.log("All list-order transactions confirmed; waiting for scoops");
 
+  let payouts = await awaitPayouts(options, identifiers, settledOrders);
+  entry.plan = { ...entry.plan, payouts: JSON.stringify(payouts.map((p) => p.toCbor())) };
+  await journal?.put(key, entry);
+  return payouts;
+}
+
+// Waits for the payouts of the given orders to reach the wallet
+async function awaitPayouts(options: OrderOptions, identifiers: Set<string>, settledOrders: Set<string>): Promise<Core.Value[]> {
+  let { provider } = options;
   let payouts = [];
   for (let poll = 1; ; poll++) {
     let unspentOutputs = await provider.getUnspentOutputs(options.walletAddress);
@@ -4318,25 +4386,25 @@ export async function buyWithAda(options: BuyWithAdaOptions): Promise<Multiasset
     throw new Error(`Preferred pool ${ident} for ${asset} is a ${pool.version} pool; only ${SUPPORTED_SWAP_VERSIONS.join(" and ")} pools are supported`);
   }
 
-  // Enough for the offer and rider, with some left over for the fee
-  let need = new Multiasset();
-  need.addAsset("", options.amount + SWAP_RIDER_AND_FEE + 3_000_000n);
-  let change = await collectChangeMa(provider, wallet, need);
+  let [payout] = (await orderRound(options, "0", new Set(), async () => {
+    // Enough for the offer and rider, with some left over for the fee
+    let need = new Multiasset();
+    need.addAsset("", options.amount + SWAP_RIDER_AND_FEE + 3_000_000n);
+    let change = [...await collectChangeMa(provider, wallet, need)];
 
-  let identifier = new Uint8Array(randomTxId());
-  let tx = await buildSwap({
-    blaze,
-    pool,
-    changeUtxos: change,
-    offeredAsset: "ada.lovelace",
-    walletAddress: wallet,
-    swapOfferAmount: options.amount,
-    orderScriptAddress: await getOrderScriptAddress(queryProvider, pool.version, provider.network, wallet),
-    identifier,
-  });
-  let completed = await tx.complete();
-
-  let [payout] = await settleOrders(options, [completed], new Set([identifier.toHex()]), new Set());
+    let identifier = new Uint8Array(randomTxId());
+    let tx = await buildSwap({
+      blaze,
+      pool,
+      changeUtxos: change,
+      offeredAsset: "ada.lovelace",
+      walletAddress: wallet,
+      swapOfferAmount: options.amount,
+      orderScriptAddress: await getOrderScriptAddress(queryProvider, pool.version, provider.network, wallet),
+      identifier,
+    });
+    return { tx: await tx.complete(), identifiers: new Set([identifier.toHex()]), anchor: change[0] };
+  }))!;
   let received = new Multiasset();
   received.addCardanoSdkValue(payout);
   received.addAsset("", -SWAP_RIDER_AND_FEE);
@@ -4380,21 +4448,29 @@ export async function convertAssetsToAda(options: ConvertAssetsOptions): Promise
   // Identifiers of all orders settled so far; their payouts may be spent by
   // later rounds of swaps
   let settledOrders = new Set<string>();
-  while (true) {
-    assetsToConvert = await filterDust(queryProvider, preferredPools, assetsToConvert, options.minSwapReturn);
-    if (Object.keys(assetsToConvert).length == 0) {
+  // Each round is journaled under its number, so a rerun replays the rounds
+  // that settled and carries on with the one that didn't
+  for (let round = 0; ; round++) {
+    let payouts = await orderRound(options, `${round}`, settledOrders, async () => {
+      let toConvert = await filterDust(queryProvider, preferredPools, assetsToConvert, options.minSwapReturn);
+      if (Object.keys(toConvert).length == 0) {
+        return undefined;
+      }
+
+      let adaChange = await findChangeMany(provider, wallet, 7_000_000n, BigInt(Object.keys(toConvert).length));
+
+      // For each asset that we need to convert, build a list-order
+      // swapping that asset to its preferred pool
+      let { txs, identifiers } = await buildAssetSwaps(blaze, provider, wallet, queryProvider, preferredPools, toConvert, adaChange, orderScriptAddresses, settledOrders);
+      return { tx: txs[0], identifiers, anchor: adaChange[0] };
+    });
+    if (!payouts) {
       break;
     }
 
-    let adaChange = await findChangeMany(provider, wallet, 7_000_000n, BigInt(Object.keys(assetsToConvert).length));
-
-    // For each asset that we need to convert, build a list-order
-    // swapping that asset to its preferred pool
-    let { txs, identifiers } = await buildAssetSwaps(blaze, provider, wallet, queryProvider, preferredPools, assetsToConvert, adaChange, orderScriptAddresses, settledOrders);
-
     assetsToConvert = {};
 
-    for (let payout of await settleOrders(options, txs, identifiers, settledOrders)) {
+    for (let payout of payouts) {
       // A payout that is pure ada is surplus ada over the rider and fee.
       // Otherwise it holds some native token, which needs another round.
       let netAda = payout.coin() - SWAP_RIDER_AND_FEE;

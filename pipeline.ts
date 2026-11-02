@@ -261,7 +261,7 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   });
 
   await step(ctx, record, "conversion", async () => {
-    let ada = await convertAssetsToAda({ ...orderOptions, assets: stable.withheld, minSwapReturn: 1n });
+    let ada = await convertAssetsToAda({ ...orderOptions, journal: stepJournal(ctx, record, "conversion"), assets: stable.withheld, minSwapReturn: 1n });
     return { ada: ada.toString() };
   });
 
@@ -271,6 +271,7 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
       stakeAddress: ctx.poolStakeAddress,
       rewardBalance: ctx.rewardBalance,
       blueprint: ctx.v3.blueprint,
+      journal: stepJournal(ctx, record, "poolStakeWithdrawal"),
     });
     return { txId: tx.getId(), withdrawn: withdrawn.toString(), withheld: withheld.toString() };
   });
@@ -396,6 +397,7 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
       preferredPools: ctx.preferredPools,
       approve: ctx.retry.approve,
       ...ctx.orders,
+      journal: stepJournal(ctx, record, "sundaePurchase"),
       asset: ctx.sundaeAssetId,
       amount: report.payments.yieldFarming,
     });

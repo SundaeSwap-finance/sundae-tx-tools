@@ -2,10 +2,11 @@ import { describe, it, expect, beforeEach } from "bun:test";
 import * as crypto from "node:crypto";
 import { Core } from "@blaze-cardano/sdk";
 import { EContractVersion } from "@sundaeswap/core";
-import { buyWithAda, convertAssetsToAda, type BuyWithAdaOptions, type ConvertAssetsOptions } from "./index.ts";
+import { buyWithAda, convertAssetsToAda, type BuyWithAdaOptions, type ConvertAssetsOptions, type Journal, type JournalEntry } from "./index.ts";
 import {
   FakeQueryProvider,
   FakeScooper,
+  Killed,
   STABLE_FEES,
   STABLE_ORDER_HASH,
   STABLE_TOKEN,
@@ -272,3 +273,85 @@ describe("buyWithAda", () => {
     expect(world.provider.submissions.length).toBe(0);
   });
 });
+
+// An in-memory journal, as the pipeline keeps in its run record
+function memoryJournal(): Journal {
+  let entries = new Map<string, JournalEntry>();
+  return {
+    get: (key) => entries.has(key) ? structuredClone(entries.get(key)) : undefined,
+    put: async (key, entry) => { entries.set(key, structuredClone(entry)); },
+  };
+}
+
+// The process is killed right after an order transaction is submitted, with
+// the transaction either on chain or still in the mempool, and the conversion
+// or purchase is run again with the same journal
+for (let crash of ["crash", "crashPending"] as const) {
+  describe(`when killed after submitting orders (${crash})`, () => {
+    let world: World;
+    let market: Market;
+    let journal: Journal;
+
+    beforeEach(async () => {
+      world = await makeWorld("v3");
+      market = makeMarket(world);
+      journal = memoryJournal();
+    });
+
+    // Approves everything, killing the run after the nth order transaction
+    function killAt(n: number) {
+      let seen = 0;
+      return async () => {
+        if (++seen == n) {
+          world.provider.script = [crash];
+        }
+        return true;
+      };
+    }
+
+    // Round 2 spends the payout of round 1, so a rerun can only know what
+    // round 1 paid from the journal
+    for (let round of [1, 2]) {
+      it(`converts each token once when killed in round ${round}`, async () => {
+        fund(world, OTHER_TOKEN, 3_000_000n);
+        let assets = { [OTHER_TOKEN]: "3000000" };
+        await expect(runConvert(world, market, assets, { journal, approve: killAt(round) })).rejects.toThrow(Killed);
+        let earned = await runConvert(world, market, assets, { journal });
+
+        let intermediate = swapOutput(1_000_000_000n, 1_000_000_000n, 3_000_000n);
+        let received = swapOutput(1_000_000_000n, 2_000_000_000n, intermediate);
+        expect(market.scooper.filled.map((f) => f.received)).toEqual([
+          [sdkAssetId(STABLE_TOKEN), intermediate],
+          ["ada.lovelace", received],
+        ]);
+        expect(earned).toBe(received - 2n * market.scooper.protocolFee);
+        expect(walletBalance(world, OTHER_TOKEN)).toBe(0n);
+        expect(walletBalance(world, STABLE_TOKEN)).toBe(0n);
+      });
+    }
+
+    it("buys once", async () => {
+      let buy = (approve: (tx: Core.Transaction) => Promise<boolean>) => buyWithAda({
+        blaze: world.blaze,
+        provider: world.provider,
+        queryProvider: market.query,
+        walletAddress: world.wallet,
+        preferredPools: market.preferredPools,
+        asset: STABLE_TOKEN,
+        amount: 30_000_000n,
+        approve,
+        confirmationTimeoutMs: 0,
+        pollIntervalMs: 0,
+        maxPolls: 10,
+        sleep: async () => market.scooper.scoop(),
+        journal,
+      });
+      await expect(buy(killAt(1))).rejects.toThrow(Killed);
+      let received = await buy(async () => true);
+
+      let tokens = swapOutput(2_000_000_000n, 1_000_000_000n, 30_000_000n);
+      expect(market.scooper.filled.map((f) => f.offered)).toEqual([["ada.lovelace", 30_000_000n]]);
+      expect(received.get(STABLE_TOKEN)).toBe(tokens);
+    });
+  });
+}

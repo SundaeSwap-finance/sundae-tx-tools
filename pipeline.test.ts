@@ -22,7 +22,9 @@ import {
   FakeScooper,
   Killed,
   STABLE_FEES,
+  STABLE_ORDER_HASH,
   STABLE_TOKEN,
+  V3_ORDER_HASH,
   blueprint,
   makePoolData,
   makeStablePool,
@@ -189,6 +191,14 @@ function isWithdrawalFrom(tx: Transaction, poolAddress: string): boolean {
   return tx.body().outputs()[0]?.address().toBech32() == poolAddress;
 }
 
+function isStakeWithdrawalFrom(tx: Transaction, stakeAddress: Core.RewardAccount): boolean {
+  return [...(tx.body().withdrawals()?.keys() ?? [])].includes(stakeAddress);
+}
+
+function placesOrders(tx: Transaction): boolean {
+  return tx.body().outputs().some((o) => [V3_ORDER_HASH, STABLE_ORDER_HASH].includes(o.address().getProps().paymentPart?.hash as string));
+}
+
 async function runMonth(month: Month): Promise<string> {
   await coSign(month, await runStage1(month.ctx, "2026-10"));
   return await runStage2(month.ctx, () => CSV);
@@ -331,6 +341,37 @@ describe("the monthly revenue run", () => {
 
         await runStage1(month.ctx, "2026-10");
         expect(month.record()!.stableWithdrawal!.withheld[STABLE_TOKEN]).toBe(String(2n * STABLE_FEES[2]));
+      });
+
+      it("records the whole pool stake withdrawal", async () => {
+        killAt((tx) => isStakeWithdrawalFrom(tx, month.ctx.poolStakeAddress), 1);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.record()!.poolStakeWithdrawal!.withdrawn).toBe(POOL_STAKE_REWARDS.toString());
+        expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)).toBe(0n);
+      });
+
+      it("converts the stable pool fees once", async () => {
+        killAt(placesOrders, 1);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.scooper.filled.length).toBe(1);
+        // The same as a month that wasn't interrupted
+        let clean = await makeMonth();
+        await runStage1(clean.ctx, "2026-10");
+        expect(month.record()!.conversion).toEqual(clean.record()!.conversion);
+      });
+
+      it("buys SUNDAE once", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        let fills = month.scooper.filled.length;
+        killAt(placesOrders, 1);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        await runStage2(month.ctx, () => CSV);
+        expect(month.scooper.filled.length).toBe(fills + 1);
       });
 
       it("doesn't pay out twice", async () => {
