@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from "bun:test";
-import { Transaction, TransactionUnspentOutput } from "@blaze-cardano/core";
+import { Core } from "@blaze-cardano/sdk";
+import { Transaction, TransactionOutput, TransactionUnspentOutput } from "@blaze-cardano/core";
+import * as crypto from "node:crypto";
 import { makeChangeUtxos, stableWithdrawalTokens, submitAndAwaitWithRetry } from "./index.ts";
 import { decodePoolDatum, decodeStablePoolDatum, decoder } from "./codec.ts";
 import { fromHex } from "./util.ts";
@@ -7,6 +9,7 @@ import {
   SCOOP_FEE,
   STABLE_FEES,
   STABLE_TOKEN,
+  authorizeStakingScript,
   inflatePoolFees,
   makeWorld,
   runAutoWithdraw,
@@ -174,6 +177,41 @@ describe("autoWithdrawRewards", () => {
     expect(sum(withdrawn.values())).toBe(30_000_000n);
   });
 
+  it("withdraws from pools at every pool address", async () => {
+    // Mainnet's v3 pools are spread across addresses with the same pool script
+    // but different stake credentials. Move one pool to another such address;
+    // the pools' 3 x 17 ADA are needed to reach 40 ADA.
+    let stakeScript = crypto.randomBytes(28).toString("hex");
+    authorizeStakingScript(world.emulator, stakeScript);
+    let other = new Core.Address({
+      type: Core.AddressType.BasePaymentScriptStakeScript,
+      networkId: Core.NetworkId.Testnet,
+      paymentPart: world.poolAddress.getProps().paymentPart!,
+      delegationPart: { type: Core.CredentialType.ScriptHash, hash: Core.Hash28ByteBase16(stakeScript) },
+    });
+    let pool = firstPool(world);
+    let datum = decodePoolDatum(decoder(fromHex(pool.output().datum()!.asInlineData()!.toCbor())));
+    let moved = new TransactionOutput(other, pool.output().amount());
+    moved.setDatum(pool.output().datum()!);
+    world.emulator.removeUtxo(pool.input());
+    world.emulator.addUtxo(new TransactionUnspentOutput(pool.input(), moved));
+    let ident = datum.identifier.toString("hex");
+
+    // The first address alone has only the other two pools' 34 ADA
+    await expect(runAutoWithdraw(world, 40_000_000n)).rejects.toThrow(/couldn't reach target/);
+    expect(world.provider.submissions.length).toBe(0);
+
+    await runAutoWithdraw(world, 40_000_000n, { poolAddresses: [world.poolAddress.toBech32(), other.toBech32()] });
+    expect(world.provider.submissions.length).toBe(3);
+    // The moved pool was withdrawn from and stayed at its address
+    let after = world.emulator.utxos().find((u) => u.output().amount().multiasset()?.has(Core.AssetId(world.poolAddress.getProps().paymentPart!.hash + "000de140" + ident)))!;
+    expect(after.output().address().toBech32()).toBe(other.toBech32());
+    let movedWithdrawn = 20_000_000n - decodePoolDatum(decoder(fromHex(after.output().datum()!.asInlineData()!.toCbor()))).protocolFees;
+    expect(movedWithdrawn).toBeGreaterThan(0n);
+    // withdrawnPerPool sees only the pools at the first address
+    expect(sum(withdrawnPerPool(world).values()) + movedWithdrawn).toBe(40_000_000n);
+  });
+
   it("reports no rewards when the whole withdrawal goes to the treasury", async () => {
     // The treasury takes at least 1 ADA, so nothing is withheld
     let { rewards, change, withheld } = await runAutoWithdraw(world, 1_000_000n);
@@ -271,8 +309,8 @@ describe("autoWithdrawRewards on stable pools", () => {
   it("leaves the pools the config skips alone", async () => {
     let idents = [...currentStableFees(world).keys()];
     let skippedFees = currentStableFees(world).get(idents[0]);
-    expect(await stableWithdrawalTokens(world.provider, world.poolAddress.toBech32(), [idents[0]])).toEqual([STABLE_TOKEN]);
-    expect(await stableWithdrawalTokens(world.provider, world.poolAddress.toBech32(), idents)).toEqual([]);
+    expect(await stableWithdrawalTokens(world.provider, [world.poolAddress.toBech32()], [idents[0]])).toEqual([STABLE_TOKEN]);
+    expect(await stableWithdrawalTokens(world.provider, [world.poolAddress.toBech32()], idents)).toEqual([]);
 
     await runAutoWithdraw(world, 0n, { stable: true, skipPools: [idents[0]] });
     expect(world.provider.submissions.length).toBe(1);

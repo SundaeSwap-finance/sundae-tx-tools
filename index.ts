@@ -2332,8 +2332,18 @@ function skipped(skipPools: string[], identifier: Buffer): boolean {
   return false;
 }
 
-async function queryPools(provider: Provider, poolAddress: string, needed: bigint, skipPools: string[]): Promise<PoolTodo> {
-  let poolUtxos = await provider.getUnspentOutputs(Core.addressFromBech32(poolAddress));
+// The pool UTxOs at all of a protocol's addresses, which share a payment
+// script but differ in their stake credential
+async function poolUtxosAt(provider: Provider, poolAddresses: string[]): Promise<Core.TransactionUnspentOutput[]> {
+  let utxos = [];
+  for (let address of poolAddresses) {
+    utxos.push(...await provider.getUnspentOutputs(Core.addressFromBech32(address)));
+  }
+  return utxos;
+}
+
+async function queryPools(provider: Provider, poolAddresses: string[], needed: bigint, skipPools: string[]): Promise<PoolTodo> {
+  let poolUtxos = await poolUtxosAt(provider, poolAddresses);
   let pools = [];
   for (let poolUtxo of poolUtxos) {
     try {
@@ -2392,9 +2402,9 @@ async function queryPools(provider: Provider, poolAddress: string, needed: bigin
 
 // The tokens a stable withdrawal would pay out, as asset ids, so the run can
 // check it knows how to convert each of them before withdrawing anything
-export async function stableWithdrawalTokens(provider: Provider, poolAddress: string, skipPools: string[]): Promise<string[]> {
+export async function stableWithdrawalTokens(provider: Provider, poolAddresses: string[], skipPools: string[]): Promise<string[]> {
   let tokens = new Set<string>();
-  for (let todo of await queryStablePools(provider, poolAddress, skipPools)) {
+  for (let todo of await queryStablePools(provider, poolAddresses, skipPools)) {
     let [a, b] = todo.pool.assetPair;
     for (let [asset, amount] of [[a, todo.amountA], [b, todo.amountB]] as [AssetClass, bigint][]) {
       if (amount > 0n && !assetClassIsAda(asset)) {
@@ -2405,8 +2415,8 @@ export async function stableWithdrawalTokens(provider: Provider, poolAddress: st
   return [...tokens];
 }
 
-async function queryStablePools(provider: Provider, poolAddress: string, skipPools: string[]): Promise<PoolTodo> {
-  let poolUtxos = await provider.getUnspentOutputs(Core.addressFromBech32(poolAddress));
+async function queryStablePools(provider: Provider, poolAddresses: string[], skipPools: string[]): Promise<PoolTodo> {
+  let poolUtxos = await poolUtxosAt(provider, poolAddresses);
   let pools = [];
   for (let poolUtxo of poolUtxos) {
     try {
@@ -2794,7 +2804,8 @@ export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wa
 }
 
 interface AutoWithdrawOptions {
-  poolAddress: string,
+  // Every address the protocol's pools live at
+  poolAddresses: string[],
   needed: bigint,
   walletAddress: Address,
   blueprint: Blueprint,
@@ -2851,7 +2862,7 @@ export async function makeAutoWithdrawOptions(argv: any, blaze: Blaze<Provider, 
     needed = report.payments.protocolFeesNeeded;
   }
   return {
-    poolAddress: argv.poolAddress,
+    poolAddresses: [argv.poolAddress].flat(),
     needed: needed,
     walletAddress: Core.addressFromBech32(argv.walletAddress),
     blueprint: bp,
@@ -3673,6 +3684,14 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
     });
   }
 
+  // The withdrawal finds a pool by its NFT, whose policy is the pool's
+  // payment script, so that has to be the same at every address
+  let poolScripts = new Set(options.poolAddresses.map((address) => Core.addressFromBech32(address).getProps().paymentPart?.hash));
+  if (poolScripts.size != 1) {
+    throw new Error(`The pool addresses ${options.poolAddresses.join(", ")} don't share a payment script`);
+  }
+  let poolAddress = Core.addressFromBech32(options.poolAddresses[0]);
+
   let settingsSpend = options.blueprint.settingsSpend;
   
   const settingsAddress = new Core.Address({
@@ -3724,7 +3743,7 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         references: references,
         blueprint: options.stableBlueprint,
         treasuryAddress: Core.Address.fromBytes(Core.HexBlob(settingsDatum.treasuryAddress.bytes(options.provider.network))),
-        poolAddress: Core.addressFromBech32(options.poolAddress),
+        poolAddress: poolAddress,
         treasuryAmountFlat: undefined,
         treasuryAmountA: undefined,
         treasuryAmountB: undefined,
@@ -3745,7 +3764,7 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         references: references,
         blueprint: options.blueprint,
         treasuryAddress: Core.Address.fromBytes(Core.HexBlob(settingsDatum.treasuryAddress.bytes(options.provider.network))),
-        poolAddress: Core.addressFromBech32(options.poolAddress),
+        poolAddress: poolAddress,
         treasuryAmount: undefined,
         txLogDir: options.txLogDir,
       };
@@ -3811,10 +3830,10 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
     if (options.stable) {
       // The pools already withdrawn from hold only the flat fee they keep, so
       // they're left out
-      todo = await queryStablePools(options.provider, options.poolAddress, options.skipPools);
+      todo = await queryStablePools(options.provider, options.poolAddresses, options.skipPools);
     } else {
       let needed = options.needed - totalWithdrawn;
-      todo = needed > 0n ? await queryPools(options.provider, options.poolAddress, needed, options.skipPools) : [];
+      todo = needed > 0n ? await queryPools(options.provider, options.poolAddresses, needed, options.skipPools) : [];
     }
     // The indexer may not have caught up with the resumed withdrawals yet
     change = await findChangeMany(options.provider, options.walletAddress, 7_000_000n, BigInt(todo.length), resumed.map((job) => job.change));

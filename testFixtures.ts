@@ -36,6 +36,7 @@ import {
   encodeSettingsDatum,
   encodeStablePoolDatum,
   withEncoderHex,
+  type SettingsDatum,
 } from "./codec.ts";
 import { fromHex } from "./util.ts";
 import { EContractVersion } from "@sundaeswap/core";
@@ -294,9 +295,19 @@ export function withMapExtensions(settings: TransactionUnspentOutput): Transacti
 // Replace the settings with ones that let the treasury admin withhold the
 // given fraction of a withdrawal
 export function setTreasuryAllowance(emulator: Emulator, numerator: bigint, denominator: bigint) {
+  updateSettings(emulator, (datum) => datum.treasuryAllowance = { numerator, denominator });
+}
+
+// Replace the settings with ones that also let pools delegate to the given
+// stake script
+export function authorizeStakingScript(emulator: Emulator, scriptHash: string) {
+  updateSettings(emulator, (datum) => datum.authorizedStakingKeys.push({ tag: 122n, cred: fromHex(scriptHash) }));
+}
+
+function updateSettings(emulator: Emulator, update: (datum: SettingsDatum) => void) {
   let settings = emulator.utxos().find((u) => u.output().address().getProps().paymentPart?.hash == blueprint.settingsSpend.hash)!;
   let datum = decodeSettingsDatum(decoder(fromHex(settings.output().datum()!.asInlineData()!.toCbor())));
-  datum.treasuryAllowance = { numerator, denominator };
+  update(datum);
   // The decoder skips the extensions, which the fixture settings always have
   // as the empty map (see withMapExtensions)
   datum.extensions = Buffer.from([0xa0]);
@@ -376,9 +387,9 @@ export async function makeWorld(kind: "v3" | "stable" = "v3", stableFees = STABL
   };
 }
 
-export function runAutoWithdraw(world: World, needed: bigint, overrides: { approve?: (tx: Transaction) => Promise<boolean>, maxAttempts?: number, stable?: boolean, skipPools?: string[] } = {}) {
+export function runAutoWithdraw(world: World, needed: bigint, overrides: { approve?: (tx: Transaction) => Promise<boolean>, maxAttempts?: number, stable?: boolean, skipPools?: string[], poolAddresses?: string[] } = {}) {
   return autoWithdrawRewards({
-    poolAddress: world.poolAddress.toBech32(),
+    poolAddresses: overrides.poolAddresses ?? [world.poolAddress.toBech32()],
     needed,
     walletAddress: world.wallet,
     blueprint,

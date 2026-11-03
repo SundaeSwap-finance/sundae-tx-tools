@@ -120,7 +120,7 @@ export function fileRunStore(path: string): RunStore {
 }
 
 interface ProtocolContext {
-  poolAddress: string,
+  poolAddresses: string[],
   references: Core.TransactionInput[],
   blueprint: Blueprint,
   skipPools: string[],
@@ -242,14 +242,14 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   let stable = await step(ctx, record, "stableWithdrawal", async () => {
     // The conversion needs a pool for every token, and it's too late to find
     // that out once they're withdrawn
-    let unconvertible = (await stableWithdrawalTokens(ctx.provider, ctx.stable.poolAddress, ctx.stable.skipPools)).filter((token) => !ctx.preferredPools[token]);
+    let unconvertible = (await stableWithdrawalTokens(ctx.provider, ctx.stable.poolAddresses, ctx.stable.skipPools)).filter((token) => !ctx.preferredPools[token]);
     if (unconvertible.length > 0) {
       throw new Error(`No preferred pool to convert ${unconvertible.join(", ")} to ada; add one before withdrawing the stable pool fees`);
     }
     let { withheld } = await autoWithdrawRewards({
       ...withdrawalOptions,
       journal: stepJournal(ctx, record, "stableWithdrawal"),
-      poolAddress: ctx.stable.poolAddress,
+      poolAddresses: ctx.stable.poolAddresses,
       needed: 0n,
       blueprint: ctx.v3.blueprint,
       stableBlueprint: ctx.stable.blueprint,
@@ -376,7 +376,7 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
       retry: ctx.retry,
       txLogDir: ctx.txLogDir,
       todo: undefined,
-      poolAddress: ctx.v3.poolAddress,
+      poolAddresses: ctx.v3.poolAddresses,
       needed: report.payments.protocolFeesNeeded,
       blueprint: ctx.v3.blueprint,
       stableBlueprint: undefined,
@@ -450,7 +450,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     if (!p?.poolAddress || !p.references || !p.blueprint) {
       throw new Error(`The pipeline needs ${name}.poolAddress, ${name}.references and ${name}.blueprint in the config`);
     }
-    return { poolAddress: p.poolAddress, references: readReferences(p.references), blueprint: decodeBlueprint(fs.readFileSync(p.blueprint, "utf8")), skipPools: p.skipPools ?? [] };
+    return { poolAddresses: [p.poolAddress].flat(), references: readReferences(p.references), blueprint: decodeBlueprint(fs.readFileSync(p.blueprint, "utf8")), skipPools: p.skipPools ?? [] };
   };
   let approve = await cliApprover(!!argv.forceSubmit);
   return {

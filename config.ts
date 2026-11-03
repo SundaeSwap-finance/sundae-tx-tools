@@ -8,7 +8,8 @@ import * as path from "node:path";
 // One deployment of the protocol's scripts. The v3 blueprint also holds the
 // settings, which the stable pools share, and the pool stake script.
 interface SundaeProtocolConfig {
-  poolAddress?: string,
+  // One address, or a list when the pools are spread across stake credentials
+  poolAddress?: string | string[],
   references?: string,
   blueprint?: string,
   // Idents of pools the withdrawals leave alone

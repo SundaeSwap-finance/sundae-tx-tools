@@ -128,8 +128,8 @@ async function makeMonth(): Promise<Month> {
     walletAddress: wallet,
     signers: pkh.hex(),
     sundaeAssetId: SUNDAE,
-    v3: { poolAddress: v3PoolAddress!.toBech32(), references: v3References.map((r) => r.input()), blueprint, skipPools: [] },
-    stable: { poolAddress: stablePoolAddress(pkh.hex()).toBech32(), references: stableReferences.map((r) => r.input()), blueprint: stableBlueprint, skipPools: [] },
+    v3: { poolAddresses: [v3PoolAddress!.toBech32()], references: v3References.map((r) => r.input()), blueprint, skipPools: [] },
+    stable: { poolAddresses: [stablePoolAddress(pkh.hex()).toBech32()], references: stableReferences.map((r) => r.input()), blueprint: stableBlueprint, skipPools: [] },
     genericStakeAddress,
     poolStakeAddress,
     preferredPools: { [STABLE_TOKEN]: { pool: stablePool.ident }, [SUNDAE]: { pool: sundaePool.ident } },
@@ -182,7 +182,7 @@ function walletAda(month: Month): bigint {
 
 function v3Fees(month: Month): bigint {
   return month.emulator.utxos()
-    .filter((u) => u.output().address().toBech32() == month.ctx.v3.poolAddress)
+    .filter((u) => u.output().address().toBech32() == month.ctx.v3.poolAddresses[0])
     .reduce((n, u) => n + decodePoolDatum(decoder(fromHex(u.output().datum()!.asInlineData()!.toCbor()))).protocolFees, 0n);
 }
 
@@ -287,7 +287,7 @@ describe("the monthly revenue run", () => {
     let feesBefore = v3Fees(month);
     // Decline the second v3 withdrawal, after the first has landed
     let v3Withdrawals = 0;
-    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.v3.poolAddress) && ++v3Withdrawals == 2);
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.v3.poolAddresses[0]) && ++v3Withdrawals == 2);
     await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/Aborted/);
     expect(v3Fees(month)).toBeLessThan(feesBefore);
 
@@ -299,7 +299,7 @@ describe("the monthly revenue run", () => {
 
   it("keeps what the first stable withdrawals withheld when the step fails partway", async () => {
     let stableWithdrawals = 0;
-    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.stable.poolAddress) && ++stableWithdrawals == 2);
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.stable.poolAddresses[0]) && ++stableWithdrawals == 2);
     await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/Aborted/);
 
     month.ctx.retry.approve = async () => true;
@@ -327,7 +327,7 @@ describe("the monthly revenue run", () => {
       it("doesn't withdraw the v3 fees again", async () => {
         await coSign(month, await runStage1(month.ctx, "2026-10"));
         let feesBefore = v3Fees(month);
-        killAt((tx) => isWithdrawalFrom(tx, month.ctx.v3.poolAddress), 2);
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.v3.poolAddresses[0]), 2);
         await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
 
         await runStage2(month.ctx, () => CSV);
@@ -336,7 +336,7 @@ describe("the monthly revenue run", () => {
       });
 
       it("keeps what the stable withdrawal withheld", async () => {
-        killAt((tx) => isWithdrawalFrom(tx, month.ctx.stable.poolAddress), 2);
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.stable.poolAddresses[0]), 2);
         await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
 
         await runStage1(month.ctx, "2026-10");
