@@ -474,35 +474,22 @@ async function collectChangeSingleAsset(provider: Provider, address: Core.Addres
 // settleOrders finds a settled order by its payout.
 export async function collectChangeMa(provider: Provider, address: Core.Address, multiasset: Multiasset, allowOrderPayouts: boolean = false): Promise<Core.TransactionUnspentOutput[]> {
   let utxos = await provider.getUnspentOutputs(address);
-  for (let utxo of utxos) {
-    console.log(`${utxo.input().transactionId()}`);
-  }
   let change = new Set<Core.TransactionUnspentOutput>();
   let utxosByAsset: Map<string, Core.TransactionUnspentOutput[]> = new Map();
   // For each asset that we want, make a copy of our utxo list in descending order of quantity of that asset
-  for (const [asset, quantity] of multiasset) {
-    if (asset == "") {
-      let utxosCopy = [...utxos];
-      utxosCopy.sort(compareUtxoByAsset(null));
-      utxosByAsset.set(asset, utxosCopy);
-    } else {
-      let utxosCopy = [...utxos];
-      utxosCopy.sort(compareUtxoByAsset(Core.AssetId(asset)));
-      utxosByAsset.set(asset, utxosCopy);
-    }
+  for (const [asset] of multiasset) {
+    let utxosCopy = [...utxos];
+    utxosCopy.sort(compareUtxoByAsset(asset == "" ? null : Core.AssetId(asset)));
+    utxosByAsset.set(asset, utxosCopy);
   }
   // For each asset that we want, add utxos in order from most to least until
   // we have enough of that asset
   let have: Multiasset = new Multiasset();
   for (const [asset, need] of multiasset) {
-    console.log(`Asset is '${asset}'`);
     if (need == 0n) {
       continue;
     }
     for (const utxo of utxosByAsset.get(asset)!) {
-      let txid = utxo.input().transactionId();
-      let txix = utxo.input().index();
-      console.log(`  Considering utxo ${txid}#${txix}`);
       // Skip utxos with scripts
       if (utxo.output().scriptRef()) {
         continue;
@@ -512,48 +499,28 @@ export async function collectChangeMa(provider: Provider, address: Core.Address,
       if (datum && !(allowOrderPayouts && datum.asInlineData()?.asBoundedBytes())) {
         continue;
       }
-
       if (change.has(utxo)) {
-        console.log(`  Ignoring, because we have already added this to change`);
         continue;
       }
-      
+
       if (asset == "") {
-        console.log(`  Adding this utxo`);
-        let quantity = utxo.output().amount().coin();
-        console.log(`    have += '${asset}': ${quantity}`);
-        have.addAsset(asset, quantity);
+        have.addAsset(asset, utxo.output().amount().coin());
         for (const [asset, quantity] of utxo.output().amount().multiasset() ?? []) {
-          console.log(`    have += '${asset}': ${quantity}`);
           have.addAsset(asset, quantity);
         }
         change.add(utxo);
-      } else {
-        console.log(`  Adding this utxo`);
-        for (const [k, v] of utxo.output().amount().multiasset() ?? []) {
-          console.log(`  Ma ${k} ${v}`);
+      } else if (utxo.output().amount().multiasset()?.get(Core.AssetId(asset))) {
+        for (const [asset, quantity] of utxo.output().amount().multiasset()!) {
+          have.addAsset(asset, quantity);
         }
-        let quantity = utxo.output().amount().multiasset()?.get(Core.AssetId(asset));
-        if (quantity) {
-          for (const [asset, quantity] of utxo.output().amount().multiasset()!) {
-            console.log(`    have += '${asset}': ${quantity}`);
-            have.addAsset(asset, quantity);
-          }
-          change.add(utxo);
-        } else {
-          console.log(`    the utxo has none of '${asset}'`);
-        }
+        change.add(utxo);
       }
 
       if (have.get(asset) >= need) {
-        console.log(`  We have enough of '${asset}'`);
         break;
       }
     }
     if (have.get(asset) < need) {
-      for (let [k, v] of have) {
-        console.log(`We have ${v} of ${k} (${have.get(k)})`);
-      }
       throw new Error(`Couldn't find enough change: want ${need} of asset '${asset}' but only ${have.get(asset)} is available from among ${change.size} eligible change utxos`);
     }
   }
@@ -2088,9 +2055,19 @@ export async function buildWithdrawStablePoolRewards(options: BuildWithdrawStabl
   );
   tx.provideScript(poolManageScript);
 
-  console.log(`tx (not completed): ${tx.toCbor()}`);
-  let completed = await tx.complete({ useCoinSelection: false });
-  return completed;
+  return await completeOrPrint(tx);
+}
+
+// Completes a transaction whose inputs are already chosen. When that fails
+// (say, a script fails), prints the incomplete transaction, the only copy there
+// is to inspect.
+async function completeOrPrint(tx: TxBuilder): Promise<Transaction> {
+  try {
+    return await tx.complete({ useCoinSelection: false });
+  } catch (e) {
+    console.log(`tx (not completed): ${tx.toCbor()}`);
+    throw e;
+  }
 }
 
 interface BuildWithdrawPoolRewards {
@@ -2270,9 +2247,7 @@ export async function buildWithdrawPoolRewards(options: BuildWithdrawPoolRewards
   );
   tx.provideScript(poolManageScript);
 
-  console.log(`tx (not completed): ${tx.toCbor()}`);
-  let completed = await tx.complete({ useCoinSelection: false });
-  return completed;
+  return await completeOrPrint(tx);
 }
 
 interface PoolInput {

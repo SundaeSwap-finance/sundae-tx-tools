@@ -16,6 +16,8 @@ $ bun run typecheck
 $ bun test
 ```
 
+The tests silence the code's logging; set `VERBOSE=1` to see it.
+
 To update fee manager:
 
 ```
