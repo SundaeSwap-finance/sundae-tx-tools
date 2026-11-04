@@ -369,7 +369,7 @@ export async function makeWorld(kind: "v3" | "stable" = "v3", stableFees = STABL
     type: Core.CredentialType.ScriptHash,
     hash: Hash28ByteBase16(poolBlueprint.poolManage.hash),
   }, NetworkId.Testnet);
-  emulator.accounts.set(poolManageAccount, 0n);
+  emulator.accounts.set(poolManageAccount, { balance: 0n });
 
   let provider = new ContentionProvider(emulator, poolBlueprint.poolSpend.hash, kind == "v3" ? scoopV3Pool : scoopStablePool);
   let funding = new HotSingleWallet(Ed25519PrivateNormalKeyHex(skey.hex()), NetworkId.Testnet, provider);

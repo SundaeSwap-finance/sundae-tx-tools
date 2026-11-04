@@ -1,11 +1,19 @@
 To run:
 
 ```
-$ npx tsc
 $ export SKEY_HEX=...
 $ export BLOCKFROST_PROJECT_ID=...
 # export MAINNET=1
-$ node index.js ...
+$ bun run index.ts ...
+```
+
+(The examples below say `node index.js`; run them with `bun run index.ts`.)
+
+To type check and test:
+
+```
+$ bunx tsc
+$ bun test
 ```
 
 To update fee manager:

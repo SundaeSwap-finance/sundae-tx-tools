@@ -39,7 +39,10 @@ describe("the mainnet config", () => {
   it("gives the v3 withdrawal the v3 pools", () => {
     let argv = applyConfig({ autoWithdrawRewards: true }, mainnet);
     expect(argv).toMatchObject({
-      poolAddress: "addr1z8srqftqemf0mjlukfszd97ljuxdp44r372txfcr75wrz2auzrlrz2kdd83wzt9u9n9qt2swgvhrmmn96k55nq6yuj4qw992w9",
+      poolAddress: [
+        "addr1z8srqftqemf0mjlukfszd97ljuxdp44r372txfcr75wrz2auzrlrz2kdd83wzt9u9n9qt2swgvhrmmn96k55nq6yuj4qw992w9",
+        "addr1x8srqftqemf0mjlukfszd97ljuxdp44r372txfcr75wrz26rnxqnmtv3hdu2t6chcfhl2zzjh36a87nmd6dwsu3jenqsslnz7e",
+      ],
       references: path.join(ROOT, "references-mainnet"),
     });
   });

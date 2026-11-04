@@ -100,13 +100,13 @@ async function makeMonth(): Promise<Month> {
   [...v3References, ...stableReferences].forEach((r) => emulator.addUtxo(r));
 
   let scriptAccount = (hash: string) => Core.RewardAccount.fromCredential({ type: Core.CredentialType.ScriptHash, hash: Hash28ByteBase16(hash) }, NetworkId.Testnet);
-  emulator.accounts.set(scriptAccount(blueprint.poolManage.hash), 0n);
-  emulator.accounts.set(scriptAccount(stableBlueprint.poolManage.hash), 0n);
+  emulator.accounts.set(scriptAccount(blueprint.poolManage.hash), { balance: 0n });
+  emulator.accounts.set(scriptAccount(stableBlueprint.poolManage.hash), { balance: 0n });
   let poolStakeAddress = scriptAccount(blueprint.poolStake.hash);
-  emulator.accounts.set(poolStakeAddress, POOL_STAKE_REWARDS);
+  emulator.accounts.set(poolStakeAddress, { balance: POOL_STAKE_REWARDS });
   let stakeKey = Core.Ed25519PrivateKey.fromNormalBytes(crypto.randomBytes(32));
   let genericStakeAddress = Core.RewardAccount.fromCredential({ type: Core.CredentialType.KeyHash, hash: Hash28ByteBase16((await stakeKey.toPublic()).hash().hex()) }, NetworkId.Testnet);
-  emulator.accounts.set(genericStakeAddress, GENERIC_REWARDS);
+  emulator.accounts.set(genericStakeAddress, { balance: GENERIC_REWARDS });
 
   // 2 ADA per stable token, 1 ADA per SUNDAE
   let query = new FakeQueryProvider();
@@ -144,7 +144,7 @@ async function makeMonth(): Promise<Month> {
     tokenHoldersDestination: randomAddress(),
     yieldFarmingDestination: randomAddress(),
     change: { count: 10n, amount: 10_000_000n },
-    rewardBalance: async (stakeAddress) => emulator.accounts.get(stakeAddress) ?? 0n,
+    rewardBalance: async (stakeAddress) => emulator.accounts.get(stakeAddress)?.balance ?? 0n,
     retry: { approve: async () => true, maxAttempts: 3, retryDelayMs: 0, confirmationTimeoutMs: 0 },
     // Time passing between checks for settled orders is when the scooper acts
     orders: { confirmationTimeoutMs: 0, pollIntervalMs: 0, maxPolls: 10, sleep: async () => scooper.scoop() },
@@ -229,8 +229,8 @@ describe("the monthly revenue run", () => {
       [month.ctx.genericStakeAddress!]: Number(GENERIC_REWARDS),
       [month.ctx.poolStakeAddress]: Number(POOL_STAKE_REWARDS - 2_000_000n),
     });
-    expect(month.emulator.accounts.get(month.ctx.genericStakeAddress!)).toBe(0n);
-    expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)).toBe(0n);
+    expect(month.emulator.accounts.get(month.ctx.genericStakeAddress!)?.balance).toBe(0n);
+    expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)?.balance).toBe(0n);
     expect(report.extraStableswapRevenue).toBe(Number(record.conversion!.ada));
     expect(report.extraStableswapRevenue).toBeGreaterThan(0);
     // Exactly the protocol fees the report asked for came out of the v3 pools
@@ -349,7 +349,7 @@ describe("the monthly revenue run", () => {
 
         await runStage1(month.ctx, "2026-10");
         expect(month.record()!.poolStakeWithdrawal!.withdrawn).toBe(POOL_STAKE_REWARDS.toString());
-        expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)).toBe(0n);
+        expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)?.balance).toBe(0n);
       });
 
       it("converts the stable pool fees once", async () => {
@@ -390,7 +390,7 @@ describe("the monthly revenue run", () => {
   it("rebuilds a generic stake withdrawal that can no longer land", async () => {
     let stale = await runStage1(month.ctx, "2026-10");
     // An epoch passes before the co-signer submits, and the balance grows
-    month.emulator.accounts.set(month.ctx.genericStakeAddress, GENERIC_REWARDS + 5_000_000n);
+    month.emulator.accounts.set(month.ctx.genericStakeAddress, { balance: GENERIC_REWARDS + 5_000_000n });
     await expect(coSign(month, stale)).rejects.toThrow(/does not match the actual reward balance/);
     await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/isn't confirmed/);
 
