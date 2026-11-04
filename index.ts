@@ -77,10 +77,11 @@ import { applyConfig, readConfig } from "./config.ts";
 
 import minimist from "minimist";
 
-import { EContractVersion, EDatumType, EContractVersion, QueryProviderSundaeSwap, SundaeSDK, DatumBuilderV3, SwapConfig, ESwapType } from "@sundaeswap/core";
+import type { IPoolData as PoolData } from "@sundaeswap/core";
+import { EContractVersion, EDatumType, QueryProviderSundaeSwap, SundaeSDK, DatumBuilderV3, SwapConfig, ESwapType } from "@sundaeswap/core";
 import { AssetAmount } from "@sundaeswap/asset";
 
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 function valueIsZero(v: Value) {
   let coreValue = v.toCore();
@@ -353,9 +354,9 @@ export class Multiasset {
     }
   }
 
-  public unwrap(): [bigint, Map<AssetId, bigint>] {
+  public unwrap(): [bigint, Map<Core.AssetId, bigint>] {
     let coin = 0n;
-    let result = new Map();
+    let result = new Map<Core.AssetId, bigint>();
     for (const [k, v] of this.ma) {
       if (k == "") {
         coin = v;
@@ -369,7 +370,7 @@ export class Multiasset {
 
   public toJSON(): string {
     let [coin, ma] = this.unwrap();
-    let obj = { "": String(coin) };
+    let obj: Record<string, string> = { "": String(coin) };
     for (let [asset, quantity] of ma) {
       obj[asset] = String(quantity);
     }
@@ -383,7 +384,7 @@ export class Multiasset {
       throw new Error("expected object");
     }
     for (let [asset, quantity] of Object.entries(o)) {
-      ret.addAsset(asset, BigInt(quantity));
+      ret.addAsset(asset, BigInt(quantity as string));
     }
     return ret;
   }
@@ -406,10 +407,8 @@ export class Multiasset {
     return output;
   }
 
-  *[Symbol.iterator]() {
-    for (const [k,v] of this.ma) {
-      yield [k, v];
-    }
+  *[Symbol.iterator](): Generator<[string, bigint]> {
+    yield* this.ma;
   }
 }
 
@@ -456,7 +455,7 @@ async function collectChangeSingleAsset(provider: Provider, address: Core.Addres
   for (const utxo of utxos) {
     used.add(txref(utxo));
     change.push(utxo);
-    sum += BigInt(utxo.output().amount().multiasset().get(Core.AssetId(asset)));
+    sum += utxo.output().amount().multiasset()?.get(Core.AssetId(asset)) ?? 0n;
     if (sum >= amount) {
       return change;
     }
@@ -478,8 +477,7 @@ export async function collectChangeMa(provider: Provider, address: Core.Address,
   for (let utxo of utxos) {
     console.log(`${utxo.input().transactionId()}`);
   }
-  let change = new Set();
-  let sum = 0n;
+  let change = new Set<Core.TransactionUnspentOutput>();
   let utxosByAsset: Map<string, Core.TransactionUnspentOutput[]> = new Map();
   // For each asset that we want, make a copy of our utxo list in descending order of quantity of that asset
   for (const [asset, quantity] of multiasset) {
@@ -501,7 +499,7 @@ export async function collectChangeMa(provider: Provider, address: Core.Address,
     if (need == 0n) {
       continue;
     }
-    for (const utxo of utxosByAsset.get(asset)) {
+    for (const utxo of utxosByAsset.get(asset)!) {
       let txid = utxo.input().transactionId();
       let txix = utxo.input().index();
       console.log(`  Considering utxo ${txid}#${txix}`);
@@ -556,10 +554,10 @@ export async function collectChangeMa(provider: Provider, address: Core.Address,
       for (let [k, v] of have) {
         console.log(`We have ${v} of ${k} (${have.get(k)})`);
       }
-      throw new Error(`Couldn't find enough change: want ${need} of asset '${asset}' but only ${have.get(asset)} is available from among ${change.size} eligible change utxos`);      
+      throw new Error(`Couldn't find enough change: want ${need} of asset '${asset}' but only ${have.get(asset)} is available from among ${change.size} eligible change utxos`);
     }
   }
-  return change;
+  return [...change];
 }
 
 async function collectChangeAllowingAssets(provider: Provider, address: Core.Address, amount: bigint): Promise<Core.TransactionUnspentOutput[]> {
@@ -585,7 +583,7 @@ async function collectChangeAllowingAssets(provider: Provider, address: Core.Add
   throw new Error(`Couldn't find enough change: want ${amount} but only ${sum} is available from among ${change.length} eligible change utxos`);
 }
 
-function compareUtxoByAsset(asset: AssetId | null) {
+function compareUtxoByAsset(asset: Core.AssetId | null) {
   return function(a: Core.TransactionUnspentOutput, b: Core.TransactionUnspentOutput): number {
     let amountA = asset ? a.output().amount().multiasset()?.get(asset) ?? 0n : a.output().amount().coin();
     let amountB = asset ? b.output().amount().multiasset()?.get(asset) ?? 0n : b.output().amount().coin();
@@ -2095,13 +2093,6 @@ export async function buildWithdrawStablePoolRewards(options: BuildWithdrawStabl
   return completed;
 }
 
-interface PoolInput {
-  utxo: TransactionUnspentOutput,
-  txHash: string,
-  protocolFees: bigint,
-  ident: string,
-}
-
 interface BuildWithdrawPoolRewards {
   blaze: Blaze<Provider, Wallet>,
   provider: Provider,
@@ -2285,16 +2276,25 @@ export async function buildWithdrawPoolRewards(options: BuildWithdrawPoolRewards
 }
 
 interface PoolInput {
-  utxo: TransactionUnspentOutput,
+  utxo: Core.TransactionUnspentOutput,
   txHash: string,
-  protocolFees: bigint,
-  ident: string,
+  ident: Buffer,
 }
 
+// A withdrawal to make from a pool. Stable pools also withdraw their fees in
+// each asset of the pair.
 interface PoolTodo {
   pool: PoolInput,
   amount: bigint,
+  amountA?: bigint,
+  amountB?: bigint,
   partial: boolean,
+}
+
+interface StablePoolTodo extends PoolTodo {
+  pool: PoolInput & { assetPair: [AssetClass, AssetClass] },
+  amountA: bigint,
+  amountB: bigint,
 }
 
 // How much of an asset a pool utxo holds
@@ -2342,7 +2342,7 @@ async function poolUtxosAt(provider: Provider, poolAddresses: string[]): Promise
   return utxos;
 }
 
-async function queryPools(provider: Provider, poolAddresses: string[], needed: bigint, skipPools: string[]): Promise<PoolTodo> {
+async function queryPools(provider: Provider, poolAddresses: string[], needed: bigint, skipPools: string[]): Promise<PoolTodo[]> {
   let poolUtxos = await poolUtxosAt(provider, poolAddresses);
   let pools = [];
   for (let poolUtxo of poolUtxos) {
@@ -2415,7 +2415,7 @@ export async function stableWithdrawalTokens(provider: Provider, poolAddresses: 
   return [...tokens];
 }
 
-async function queryStablePools(provider: Provider, poolAddresses: string[], skipPools: string[]): Promise<PoolTodo> {
+async function queryStablePools(provider: Provider, poolAddresses: string[], skipPools: string[]): Promise<StablePoolTodo[]> {
   let poolUtxos = await poolUtxosAt(provider, poolAddresses);
   let pools = [];
   for (let poolUtxo of poolUtxos) {
@@ -3576,7 +3576,7 @@ class DryLedger {
   }
 }
 
-function getOutputs(txBody: TransactionBody): Core.TransactionUnspentOutput[] {
+function getOutputs(txBody: Core.TransactionBody): Core.TransactionUnspentOutput[] {
   let txid = txBody.hash();
   let outs = txBody.outputs();
 
@@ -3717,15 +3717,19 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
 
   let totalWithdrawn = 0n;
 
-  let withdrawnChange = [];
-  let rewards = [];
+  let withdrawnChange: Core.TransactionUnspentOutput[] = [];
+  let rewards: Core.TransactionUnspentOutput[] = [];
   let withheld = new Multiasset();
 
   let withdraw = async (job: WithdrawalJob, i: number) => {
     let thisChange = job.change;
-    let withdrawOptions: BuildWithdrawPoolRewards | BuildWithdrawStablePoolRewards | undefined = undefined;
+    let buildTx: () => Promise<Transaction>;
     if (options.stable) {
-      withdrawOptions = {
+      let stableBlueprint = options.stableBlueprint;
+      if (!stableBlueprint) {
+        throw new Error("Withdrawing from stable pools needs the stable blueprint");
+      }
+      let withdrawOptions: BuildWithdrawStablePoolRewards = {
         blaze: options.blaze,
         provider: options.provider,
         settings: settings,
@@ -3741,7 +3745,7 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         allowance: settingsDatum.treasuryAllowance,
         withheldAddress: options.withheldAddress,
         references: references,
-        blueprint: options.stableBlueprint,
+        blueprint: stableBlueprint,
         treasuryAddress: Core.Address.fromBytes(Core.HexBlob(settingsDatum.treasuryAddress.bytes(options.provider.network))),
         poolAddress: poolAddress,
         treasuryAmountFlat: undefined,
@@ -3749,8 +3753,9 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         treasuryAmountB: undefined,
         txLogDir: options.txLogDir,
       };
+      buildTx = () => buildWithdrawStablePoolRewards(withdrawOptions);
     } else {
-      withdrawOptions = {
+      let withdrawOptions: BuildWithdrawPoolRewards = {
         blaze: options.blaze,
         provider: options.provider,
         settings: settings,
@@ -3768,15 +3773,8 @@ export async function autoWithdrawRewards(options: AutoWithdrawOptions): Promise
         treasuryAmount: undefined,
         txLogDir: options.txLogDir,
       };
+      buildTx = () => buildWithdrawPoolRewards(withdrawOptions);
     }
-
-    let buildTx = async () => {
-      if (options.stable) {
-        return await buildWithdrawStablePoolRewards(withdrawOptions);
-      } else {
-        return await buildWithdrawPoolRewards(withdrawOptions);
-      }
-    };
 
     let tx;
     if (options.retry) {
@@ -3969,7 +3967,7 @@ export interface BuildSwapOptions {
   changeUtxos: Core.TransactionUnspentOutput[],
   pool: PoolData,
   walletAddress: Address,
-  swapOfferAmount: BigInt,
+  swapOfferAmount: bigint,
   offeredAsset: string,
   orderScriptAddress: Address,
   identifier: Uint8Array | undefined,
@@ -4003,7 +4001,7 @@ async function buildSwap(options: BuildSwapOptions) {
 // Adds an order output to a transaction. The transaction's inputs must cover
 // the offer and the order's rider and fee.
 function addSwapOrder(tx: TxBuilder, options: Omit<BuildSwapOptions, "blaze" | "changeUtxos">) {
-  let swapType = { type: ESwapType.MARKET, slippage: 0.03 };
+  let swapType = { type: ESwapType.MARKET as const, slippage: 0.03 };
   let offeredAsset = options.offeredAsset;
   if (offeredAsset != options.pool.assetA.assetId && offeredAsset != options.pool.assetB.assetId) {
     throw new Error(`offered asset ${offeredAsset} is neither of the assets in the pool's coin pair (${options.pool.assetA.assetId}, ${options.pool.assetB.assetId})`);
@@ -4019,7 +4017,7 @@ function addSwapOrder(tx: TxBuilder, options: Omit<BuildSwapOptions, "blaze" | "
   let destinationAddress = {
     address: options.walletAddress.toBech32(),
     datum: {
-      type: EDatumType.NONE,
+      type: EDatumType.NONE as const,
     },
   };
 
@@ -4035,18 +4033,19 @@ function addSwapOrder(tx: TxBuilder, options: Omit<BuildSwapOptions, "blaze" | "
   let config = new SwapConfig(swapArgs);
   let { pool, orderAddresses, suppliedAsset, minReceivable, referralFee } = config.buildArgs();
 
-  let datumBuilder = new DatumBuilderV3();
+  // The network only checks the addresses
+  let datumBuilder = new DatumBuilderV3(options.walletAddress.getNetworkId() == Core.NetworkId.Mainnet ? "mainnet" : "preview");
   let { inline } = datumBuilder.buildSwapDatum({
     ident: pool.ident,
     destinationAddress: orderAddresses.DestinationAddress,
     ownerAddress: options.walletAddress.toBech32(),
     order: { minReceived: minReceivable, offered: suppliedAsset },
-    scooperFee: 2_500_000,
+    scooperFee: 2_500_000n,
   });
 
   let lockedValue = new Core.Value(SWAP_RIDER_AND_FEE);
   if (offeredAsset == "ada.lovelace") {
-    lockedValue.setCoin(BigInt(lockedValue.coin()) + options.swapOfferAmount);
+    lockedValue.setCoin(lockedValue.coin() + options.swapOfferAmount);
   } else {
     let lockedValueMa = new Map();
     lockedValueMa.set(fromDot(offeredAsset), options.swapOfferAmount);
@@ -4106,7 +4105,7 @@ const SUPPORTED_SWAP_VERSIONS = [EContractVersion.V3, EContractVersion.Stableswa
 
 // The order script address for the given protocol version, staked with the
 // owner's stake credential (as the SDK does)
-async function getOrderScriptAddress(queryProvider, version: EContractVersion, network: number, owner: Core.Address): Promise<Core.Address> {
+async function getOrderScriptAddress(queryProvider: SwapQueryProvider, version: EContractVersion, network: number, owner: Core.Address): Promise<Core.Address> {
   let params = await queryProvider.getProtocolParamsWithScripts(version);
   let orderValidator = params.blueprint.validators.find(v => v.title == "order.spend");
   if (!orderValidator) {
@@ -4131,8 +4130,8 @@ async function getOrderScriptAddress(queryProvider, version: EContractVersion, n
 // Drop assets whose swap to ada would return less than minReturn lovelace
 // (e.g. a few units of dust left over from a previous swap), since an order
 // that receives nothing can't be scooped
-async function filterDust(queryProvider, preferredPools, assetsToConvert, minReturn: bigint) {
-  let filtered = {};
+async function filterDust(queryProvider: SwapQueryProvider, preferredPools: PreferredPools, assetsToConvert: Record<string, string | bigint>, minReturn: bigint): Promise<Record<string, string | bigint>> {
+  let filtered: Record<string, string | bigint> = {};
   for (let [asset, amount] of Object.entries(assetsToConvert)) {
     if (asset == "" || asset == "ada.lovelace") {
       continue;
@@ -4165,7 +4164,7 @@ async function filterDust(queryProvider, preferredPools, assetsToConvert, minRet
 // several of the assets (a stable pool withdrawal pays out both of the pool's
 // tokens), so separate transactions per asset would compete for the same
 // utxos. adaChange covers each order's rider and fee.
-async function buildAssetSwaps(blaze, provider, wallet, queryProvider, preferredPools, assetsToConvert, adaChange, orderScriptAddresses: Map<EContractVersion, Core.Address>, settledOrders: Set<string>) {
+async function buildAssetSwaps(blaze: Blaze<Provider, Wallet>, provider: Provider, wallet: Core.Address, queryProvider: SwapQueryProvider, preferredPools: PreferredPools, assetsToConvert: Record<string, string | bigint>, adaChange: Core.TransactionUnspentOutput[], orderScriptAddresses: Map<EContractVersion, Core.Address>, settledOrders: Set<string>) {
   let identifiers = new Set<string>();
   const tx = blaze.newTransaction();
   // Utxos spent so far, and how much of each asset they hold
@@ -4221,7 +4220,7 @@ async function buildAssetSwaps(blaze, provider, wallet, queryProvider, preferred
     });
   }
 
-  tx.useCoinSelector((inputs, dearth) => {
+  tx.useCoinSelector(() => {
     return {
       selectedInputs: [],
       selectedValue: new Value(0n),
@@ -4237,6 +4236,9 @@ async function buildAssetSwaps(blaze, provider, wallet, queryProvider, preferred
     identifiers
   };
 }
+
+// Asset id (concatenated or dotted) -> { pool: ident of the pool to trade it in }
+type PreferredPools = Record<string, { pool: string }>;
 
 // The parts of the SundaeSwap query provider that converting assets needs
 export interface SwapQueryProvider {
@@ -4495,7 +4497,7 @@ export async function convertAssetsToAda(options: ConvertAssetsOptions): Promise
       let netAda = payout.coin() - SWAP_RIDER_AND_FEE;
       adaEarned += netAda;
       if (payout.multiasset()) {
-        for (let [asset, quantity] of payout.multiasset()) {
+        for (let [asset, quantity] of payout.multiasset()!) {
           assetsToConvert[asset] = (BigInt(assetsToConvert[asset] ?? 0n)) + quantity;
         }
       }
@@ -4553,7 +4555,7 @@ async function doSwap(argv: any) {
 }
 
 if (import.meta.main) {
-  let argv = minimist(process.argv.slice(2));
+  let argv: Record<string, any> = minimist(process.argv.slice(2));
   if (argv.config) {
     argv = applyConfig(argv, readConfig(argv.config));
   }

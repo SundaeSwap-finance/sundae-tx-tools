@@ -311,7 +311,7 @@ describe("the monthly revenue run", () => {
 
   // The process is killed right after a submission, with the transaction
   // either on chain or still in the mempool, and the stage is run again
-  for (let crash of ["crash", "crashPending"] as const) {
+  for (const crash of ["crash", "crashPending"] as const) {
     describe(`when killed after submitting (${crash})`, () => {
       // Kill the run after submitting the nth transaction that passes the test
       function killAt(test: (tx: Transaction) => boolean, n: number) {

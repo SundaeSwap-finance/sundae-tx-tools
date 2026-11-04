@@ -12,7 +12,7 @@ $ bun run index.ts ...
 To type check and test:
 
 ```
-$ bunx tsc
+$ bun run typecheck
 $ bun test
 ```
 

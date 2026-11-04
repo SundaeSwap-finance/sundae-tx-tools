@@ -15,7 +15,7 @@ import {
   TransactionOutput,
   TransactionUnspentOutput,
 } from "@blaze-cardano/core";
-import { Blaze, Core, HotSingleWallet } from "@blaze-cardano/sdk";
+import { Blaze, Core, HotSingleWallet, type Wallet } from "@blaze-cardano/sdk";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import {
   autoWithdrawRewards,
@@ -105,8 +105,12 @@ export function inflatePoolFees(emulator: Emulator, pool: TransactionUnspentOutp
 // An emulator provider whose submissions can be scripted to misbehave. Every
 // accepted transaction is put in a block immediately.
 export class ContentionProvider extends EmulatorProvider {
+  // EmulatorProvider keeps its emulator private
+  private ledger: Emulator;
+
   constructor(emulator: Emulator, private poolScriptHash: string, private scoopPool: (output: TransactionOutput) => TransactionOutput) {
     super(emulator);
+    this.ledger = emulator;
   }
 
   // Behaviors for upcoming submissions, consumed in order. Submissions beyond
@@ -154,7 +158,7 @@ export class ContentionProvider extends EmulatorProvider {
 
   private async land(tx: Transaction): Promise<TransactionId> {
     let id = await super.postTransactionToChain(tx);
-    this.emulator.stepForwardBlock();
+    this.ledger.stepForwardBlock();
     this.landed.add(id);
     return id;
   }
@@ -185,13 +189,13 @@ export class ContentionProvider extends EmulatorProvider {
   // fees, as if a scooper got there first
   scoopPoolsSpentBy(tx: Transaction) {
     for (let input of tx.body().inputs().values()) {
-      let output = this.emulator.getOutput(input);
+      let output = this.ledger.getOutput(input);
       if (!output || output.address().getProps().paymentPart?.hash != this.poolScriptHash) {
         continue;
       }
       let spent = new TransactionUnspentOutput(input, output);
-      this.emulator.removeUtxo(input);
-      this.emulator.addUtxo(new TransactionUnspentOutput(
+      this.ledger.removeUtxo(input);
+      this.ledger.addUtxo(new TransactionUnspentOutput(
         new TransactionInput(TransactionId(crypto.randomBytes(32).toString("hex")), 0n),
         this.scoopPool(output),
       ));
@@ -207,7 +211,7 @@ export class ContentionProvider extends EmulatorProvider {
 export interface World {
   emulator: Emulator,
   provider: ContentionProvider,
-  blaze: Blaze<ContentionProvider, HotSingleWallet>,
+  blaze: Blaze<ContentionProvider, Wallet>,
   wallet: Core.Address,
   signer: string,
   poolAddress: Core.Address,

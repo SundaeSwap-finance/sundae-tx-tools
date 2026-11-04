@@ -286,7 +286,7 @@ function memoryJournal(): Journal {
 // The process is killed right after an order transaction is submitted, with
 // the transaction either on chain or still in the mempool, and the conversion
 // or purchase is run again with the same journal
-for (let crash of ["crash", "crashPending"] as const) {
+for (const crash of ["crash", "crashPending"] as const) {
   describe(`when killed after submitting orders (${crash})`, () => {
     let world: World;
     let market: Market;

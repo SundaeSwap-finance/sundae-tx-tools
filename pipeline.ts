@@ -485,7 +485,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
 // bun run pipeline.ts --config mainnet.config.json --rebuildGenericStake [--month YYYY-MM]
 // The month defaults to last month, and its record to run-YYYY-MM.json.
 if (import.meta.main) {
-  let argv = minimist(process.argv.slice(2));
+  let argv: Record<string, any> = minimist(process.argv.slice(2));
   if (!argv.config) {
     throw new Error("Expected --config");
   }
