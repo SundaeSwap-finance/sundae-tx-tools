@@ -81,6 +81,22 @@ import type { IPoolData as PoolData } from "@sundaeswap/core";
 import { EContractVersion, EDatumType, QueryProviderSundaeSwap, SundaeSDK, DatumBuilderV3, SwapConfig, ESwapType } from "@sundaeswap/core";
 import { AssetAmount } from "@sundaeswap/asset";
 
+export interface RunStore {
+  read(path: string): Promise<string | undefined>,
+  write(path: string, content: string): Promise<void>,
+  readJSON(path: string): Promise<any | undefined>,
+  writeJSON(path: string, record: any): Promise<void>,
+}
+
+export function fileRunStore(): RunStore {
+  return {
+    read: async (path) => fs.existsSync(path) ? fs.readFileSync(path, "utf8") : undefined,
+    write: async (path, content) => fs.writeFileSync(path, content),
+    readJSON: async (path) => fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : undefined,
+    writeJSON: async (path, record) => fs.writeFileSync(path, JSON.stringify(record, null, 2) + "\n"),
+  };
+}
+
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 function valueIsZero(v: Value) {
@@ -2620,8 +2636,8 @@ type SigningKey =
   | { kind: "extended", key: Core.Ed25519PrivateKey };
 
 // Accepts both normal (5820) and BIP32 extended (5880, e.g. derived from a mnemonic) cardano-cli signing keys
-function readSigningKeyFile(filepath: string): SigningKey {
-  let contents = fs.readFileSync(filepath, "utf8");
+async function readSigningKeyFile(store: RunStore, filepath: string): SigningKey {
+  let contents = await store.read(filepath);
   let json = JSON.parse(contents) as { cborHex: string };
   let skeyCbor = json.cborHex;
   if (skeyCbor.startsWith("5820") && skeyCbor.length == 4 + 64) {
@@ -2725,6 +2741,10 @@ export class AdminSigningWallet implements Wallet {
 }
 
 export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wallet>, provider: Provider }> {
+  return await setupBlazeWithStore(fileRunStore(), args);
+}
+
+export async function setupBlazeWithStore(store: RunStore, args: any): Promise<{ blaze: Blaze<Provider, Wallet>, provider: Provider }> {
   let isMainnet = args.mainnet || false;
   let skeyFilePath = args.skeyFile;
   const projectId = process.env["BLOCKFROST_PROJECT_ID"];
@@ -2754,7 +2774,7 @@ export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wa
 
   let wallet: Wallet;
   if (skeyFilePath) {
-    let skey = readSigningKeyFile(skeyFilePath);
+    let skey = await readSigningKeyFile(store, skeyFilePath);
     if (skey.kind == "normal") {
       wallet = new HotSingleWallet(Ed25519PrivateNormalKeyHex(skey.hex), network, provider);
     } else {
@@ -2766,7 +2786,7 @@ export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wa
   }
   // When the treasury admin isn't the wallet
   if (args.adminSkeyFile) {
-    let admin = readSigningKeyFile(args.adminSkeyFile);
+    let admin = await readSigningKeyFile(store, args.adminSkeyFile);
     wallet = await AdminSigningWallet.create(wallet, admin.kind == "normal" ? Core.Ed25519PrivateKey.fromNormalHex(Core.Ed25519PrivateNormalKeyHex(admin.hex)) : admin.key);
   }
 
@@ -4532,7 +4552,8 @@ async function doSwap(argv: any) {
 if (import.meta.main) {
   let argv: Record<string, any> = minimist(process.argv.slice(2));
   if (argv.config) {
-    argv = applyConfig(argv, readConfig(argv.config));
+    let config = await readConfig(fileRunStore(), argv.config);
+    argv = applyConfig(argv, config);
   }
   if (argv.buildUpdateFeeManager) {
     await updateFeeManager(argv);

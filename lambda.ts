@@ -1,0 +1,126 @@
+import { S3Client } from "bun";
+
+export function s3RunStore(bucket: string): RunStore {
+  const client = new S3Client({
+    bucket,
+  });
+  return {
+    read: async function(path: string) {
+      const s3file: S3File = client.file(path);
+      try {
+        const text = await s3file.text();
+        return text;
+      } catch (e) {
+        console.log(e.stack);
+        return undefined;
+      }
+    },
+    write: async function(path: string, record: any) {
+      const s3file: S3File = client.file(path);
+      await s3file.write(content, {
+        type: "text/plain",
+      });
+    },
+    readJSON: async function(path: string) {
+      const s3file: S3File = client.file(path);
+      try {
+        const json = await s3file.json();
+        return json;
+      } catch (e) {
+        console.log(e.stack);
+        return undefined;
+      }
+    },
+    writeJSON: async function(path: string, record: any) {
+      const s3file: S3File = client.file(path);
+      await s3file.write(JSON.stringify(record, null, 2) + "\n", {
+        type: "application/json",
+      });
+    },
+
+  };
+}
+
+// Lambda approver automatically submits transactions without awaiting approval.
+export async function lambdaApprover(): Promise<(tx: Transaction) => Promise<boolean>> {
+  return async (tx) => {
+    console.log(`${tx.toCbor()}`);
+    return true;
+  };
+}
+
+async runPipelineStage1(ctx, month) {
+  console.log("Running stage 1");
+  let tx = await runStage1(ctx, month);
+  if (tx) {
+    ctx.store.write("withdrawal", tx.toCbor());
+    console.log(`Stage 1 done. Once the co-signer has signed and submitted the generic stake withdrawal, run stage 2.`);
+  } else {
+    console.log("Stage 1 done. There's no generic stake withdrawal, so run stage 2.");
+  }
+  console.log("Stage 1 done");
+}
+
+async runPipelineStage2(ctx, scooperCsv) {
+  console.log("Running stage 2");
+  await runStage2(ctx, scooperCsv);
+  console.log("Stage 2 done");
+}
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    console.log("fetch");
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (request.method == "GET" && path == "/health") {
+      return new Response("OK", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain",
+        },
+      });
+    } else if (request.method == "POST" && path == "/pipeline1") {
+      try {
+        let store = lambdaRunStore();
+        let config = readConfig(store, "config");
+        // No command-line overrides in lambda context
+        let argv = applyConfig({}, config);
+        let month = argv.month ?? displayPreviousMonth(new Date());
+        let ctx = await cliContext(argv, config, store, `run-${month}.json`, lambdaApprover);
+        await runPipelineStage1(ctx, month);
+        return new Response("Pipeline stage 1 succeeded", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain",
+          },
+        });
+      } catch (e) {
+        console.log(e.stack);
+        return new Response("Pipeline stage 1 failed", {
+          status: 500,
+          headers: {
+            "Content-Type": "text/plain",
+          },
+        });
+      }
+    } else if (request.method == "POST" && path == "/pipeline2") {
+      try {
+        await runPipelineStage2();
+        return new Response("Pipeline stage 2 succeeded", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain",
+          },
+        });
+      } catch (e) {
+        console.log(e.stack);
+        return new Response("Pipeline stage 2 failed", {
+          status: 500,
+          headers: {
+            "Content-Type": "text/plain",
+          },
+        });
+      }
+    }
+  }
+};

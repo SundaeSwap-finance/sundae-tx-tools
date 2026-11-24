@@ -3,11 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { applyConfig, readConfig } from "./config.ts";
-import { sundaeAssetId } from "./index.ts";
+import { sundaeAssetId, fileRunStore } from "./index.ts";
 
+const STORE = fileRunStore();
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
-const mainnet = readConfig(path.join(ROOT, "mainnet.config.json"));
-const preview = readConfig(path.join(ROOT, "preview.config.json"));
+const mainnet = await readConfig(STORE, path.join(ROOT, "mainnet.config.json"));
+const preview = await readConfig(STORE, path.join(ROOT, "preview.config.json"));
 
 const WALLET = "addr1v92m7sgckq0pc72xgldexa0lepe7gdwhxuq8k2kmcjxdh2skxa0m4";
 const SIGNERS = "55bf4118b01e1c794647db9375ffc873e435d737007b2adbc48cdbaa";
@@ -86,34 +87,34 @@ describe("applyConfig", () => {
 });
 
 describe("skipPools", () => {
-  it("gives the withdrawal the pools to skip for its protocol", () => {
-    let config = readConfig(writeConfig({ network: "preview", v3: { skipPools: ["aa"] }, stable: { skipPools: ["bb", "cc"] } }));
+  it("gives the withdrawal the pools to skip for its protocol", async () => {
+    let config = await readConfig(STORE, writeConfig({ network: "preview", v3: { skipPools: ["aa"] }, stable: { skipPools: ["bb", "cc"] } }));
     expect(applyConfig({ autoWithdrawRewards: true, stable: true }, config).skipPools).toEqual(["bb", "cc"]);
     expect(applyConfig({ autoWithdrawRewards: true }, config).skipPools).toEqual(["aa"]);
   });
 });
 
 describe("readConfig", () => {
-  it("resolves paths against the config file's directory", () => {
+  it("resolves paths against the config file's directory", async () => {
     let file = writeConfig({ network: "preview", v3: { blueprint: "bp.json" }, stable: { references: "refs" } });
-    let config = readConfig(file);
+    let config = await readConfig(STORE, file);
     expect(config.v3!.blueprint).toBe(path.join(path.dirname(file), "bp.json"));
     expect(config.stable!.references).toBe(path.join(path.dirname(file), "refs"));
   });
 
   it("refuses a misspelled key", () => {
-    expect(() => readConfig(writeConfig({ network: "preview", walletAdress: "addr_test1" }))).toThrow(/unknown key walletAdress/);
-    expect(() => readConfig(writeConfig({ network: "preview", v3: { poolAdress: "addr_test1" } }))).toThrow(/unknown key poolAdress/);
+    expect(async () => await readConfig(STORE, writeConfig({ network: "preview", walletAdress: "addr_test1" }))).toThrow(/unknown key walletAdress/);
+    expect(async () => await readConfig(STORE, writeConfig({ network: "preview", v3: { poolAdress: "addr_test1" } }))).toThrow(/unknown key poolAdress/);
   });
 
   it("refuses an unknown network", () => {
-    expect(() => readConfig(writeConfig({ network: "testnet" }))).toThrow(/network must be/);
+    expect(async () => await readConfig(STORE, writeConfig({ network: "testnet" }))).toThrow(/network must be/);
   });
 });
 
 describe("sundaeAssetId", () => {
-  it("has no default off mainnet", () => {
-    let bare = readConfig(writeConfig({ network: "preview" }));
+  it("has no default off mainnet", async () => {
+    let bare = await readConfig(STORE, writeConfig({ network: "preview" }));
     expect(() => sundaeAssetId(applyConfig({}, bare))).toThrow(/sundaeAssetId/);
   });
 });

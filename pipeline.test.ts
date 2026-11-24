@@ -36,10 +36,6 @@ import {
   withMapExtensions,
 } from "./testFixtures.ts";
 
-// A whole month's run against an emulated ledger: v3 and stable pools holding
-// fees, both stake addresses holding rewards, a market for the fake scooper to
-// fill orders against, and a stake key standing in for the co-signer.
-
 const SUNDAE = Core.AssetId("5d".repeat(28) + "53554e444145");
 const GENERIC_REWARDS = 40_000_000n;
 const POOL_STAKE_REWARDS = 60_000_000n;
@@ -119,7 +115,7 @@ async function makeMonth(): Promise<Month> {
   let provider = new ContentionProvider(emulator, blueprint.poolSpend.hash, scoopV3Pool);
   let blaze = await Blaze.from(provider, new HotSingleWallet(Ed25519PrivateNormalKeyHex(skey.hex()), NetworkId.Testnet, provider));
 
-  let saved: RunRecord | undefined = undefined;
+  let saved: Map<string, any | undefined> = new Map();
   let ctx: PipelineContext = {
     network: "preview",
     blaze,
@@ -149,13 +145,20 @@ async function makeMonth(): Promise<Month> {
     // Time passing between checks for settled orders is when the scooper acts
     orders: { confirmationTimeoutMs: 0, pollIntervalMs: 0, maxPolls: 10, sleep: async () => scooper.scoop() },
     store: {
-      read: async () => saved && structuredClone(saved),
-      write: async (record) => { saved = structuredClone(record); },
+      read: async (path) => structuredClone(saved.get(path)),
+      write: async (path, record) => {
+        saved.set(path, structuredClone(record));
+      },
+      readJSON: async (path) => structuredClone(saved.get(path)),
+      writeJSON: async (path, record) => {
+        saved.set(path, structuredClone(record));
+      },
     },
     txLogDir: "",
     allowPartialAllowance: false,
+    runFilePath: "run.json",
   };
-  return { emulator, provider, ctx, scooper, stakeKey, record: () => saved };
+  return { emulator, provider, ctx, scooper, stakeKey, record: () => saved.get("run.json") };
 }
 
 // The co-signer adds the stake key's witness, the wallet adds its own, and the
@@ -483,7 +486,7 @@ describe("the monthly revenue run", () => {
 
   it("won't continue a run whose record doesn't say its network", async () => {
     // As written before records said their network
-    await month.ctx.store.write({ month: "2026-10", makeChange: { txId: "00".repeat(32) } } as any);
+    await month.ctx.store.write("run.json", { month: "2026-10", makeChange: { txId: "00".repeat(32) } } as any);
     await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/for an unknown network, not preview/);
   });
 });

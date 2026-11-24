@@ -5,6 +5,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import {
+  type RunStore
+} from "./index.ts";
+
 // One deployment of the protocol's scripts. The v3 blueprint also holds the
 // settings, which the stable pools share, and the pool stake script.
 interface SundaeProtocolConfig {
@@ -43,8 +47,8 @@ const KEYS = [
 ];
 const PROTOCOL_KEYS = ["poolAddress", "references", "blueprint", "skipPools"];
 
-export function readConfig(file: string): NetworkConfig {
-  let config = JSON.parse(fs.readFileSync(file, "utf8"));
+export async function readConfig(store: RunStore, file: string): NetworkConfig {
+  let config = await store.readJSON(file);
   checkKeys(config, KEYS, file);
   for (let protocol of ["v3", "stable"]) {
     if (config[protocol]) {
