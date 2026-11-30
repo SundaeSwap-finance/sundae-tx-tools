@@ -20,6 +20,16 @@ Conditions:
   IsMainnet: !Equals [!Ref Env, 'mainnet']
 
 Resources:
+  ConfigBucket:
+    Type: AWS::S3::Bucket
+    Description: 'A bucket holding configuration for the v3 revenue pipeline' 
+    Properties:
+      BucketName: !Sub '${Env}-${S3Prefix}-${AWS::AccountId}-${AWS::Region}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
   LambdaRole:
     Type: AWS::IAM::Role
     Properties:
@@ -40,44 +50,46 @@ Resources:
             Statement:
               - Effect: Allow
                 Action:
-                  - 's3:GetObject'
+                  - 's3:List*'
+                  - 's3:Get*'
                   - 's3:PutObject'
                 Resource:
-                  - !Sub 'arn:aws:s3:::${Env}-${S3Prefix}-${AWS::AccountId}-${AWS::Region}/*'
+                  - !Sub 'arn:aws:s3:::${ConfigBucket}/*'
+                  - !Sub 'arn:aws:s3:::${ConfigBucket}'
 
-BunRuntimeLayer:
-  Type: AWS::Lambda::LayerVersion
-  Properties:
-    LayerName: bun-custom-runtime
-    Description: 'Official Bun custom runtime layer for AWS Lambda'
-    Content:
-      S3Bucket: !Sub 'codebuild-artifacts-${AWS::Region}-113073460856'
-      S3Key: !Sub '${S3PrefixLayer}/${Version}/server.zip'
-    CompatibleRuntimes:
-      - provided.al2023
-    CompatibleArchitectures:
-      - arm64 
+  BunRuntimeLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: bun-custom-runtime
+      Description: 'Official Bun custom runtime layer for AWS Lambda'
+      Content:
+        S3Bucket: !Sub 'codebuild-artifacts-${AWS::Region}-113073460856'
+        S3Key: !Sub '${S3PrefixLayer}/${Version}/server.zip'
+      CompatibleRuntimes:
+        - provided.al2023
+      CompatibleArchitectures:
+        - arm64 
 
-ServerFunction:
-  Type: AWS::Lambda::Function
-  Properties:
-    Code:
-      S3Bucket: !Sub 'codebuild-artifacts-${AWS::Region}-113073460856'
-      S3Key: !Sub '${S3Prefix}/${Version}/server.zip'
-    Description: 'Sundae v3 monthly revenue pipeline'
-    Handler: lambda.fetch
-    Runtime: provided.al2023
-    Architectures: ["arm64"]
-    MemorySize: 1024
-    Role: !GetAtt LambdaRole.Arn
-    Environment:
-      Variables:
-        ENV: !Ref Env
-    Tags:
-      - Key: 'Version'
-        Value: !Ref Version
-    Timeout: 1800
-    TracingConfig:
-      Mode: Active
-    Layers: 
-      - !Ref BunRuntimeLayer
+  ServerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Code:
+        S3Bucket: !Sub 'codebuild-artifacts-${AWS::Region}-113073460856'
+        S3Key: !Sub '${S3Prefix}/${Version}/server.zip'
+      Description: 'Sundae v3 monthly revenue pipeline'
+      Handler: lambda.fetch
+      Runtime: provided.al2023
+      Architectures: ["arm64"]
+      MemorySize: 1024
+      Role: !GetAtt LambdaRole.Arn
+      Environment:
+        Variables:
+          ENV: !Ref Env
+      Tags:
+        - Key: 'Version'
+          Value: !Ref Version
+      Timeout: 1800
+      TracingConfig:
+        Mode: Active
+      Layers: 
+        - !Ref BunRuntimeLayer

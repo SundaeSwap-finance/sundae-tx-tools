@@ -49,7 +49,7 @@ export async function lambdaApprover(): Promise<(tx: Transaction) => Promise<boo
   };
 }
 
-async runPipelineStage1(ctx, month) {
+async function runPipelineStage1(ctx, month) {
   console.log("Running stage 1");
   let tx = await runStage1(ctx, month);
   if (tx) {
@@ -61,7 +61,7 @@ async runPipelineStage1(ctx, month) {
   console.log("Stage 1 done");
 }
 
-async runPipelineStage2(ctx, scooperCsv) {
+async function runPipelineStage2(ctx, scooperCsv) {
   console.log("Running stage 2");
   await runStage2(ctx, scooperCsv);
   console.log("Stage 2 done");
