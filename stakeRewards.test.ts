@@ -30,7 +30,7 @@ function retry(overrides: { approve?: (tx: Transaction) => Promise<boolean> } = 
 
 // Reads balances straight from the emulator, as Blockfrost would from the chain
 function emulatorRewardBalance(world: World): RewardBalance {
-  return async (stakeAddress) => world.emulator.accounts.get(stakeAddress) ?? 0n;
+  return async (stakeAddress) => world.emulator.accounts.get(stakeAddress)?.balance ?? 0n;
 }
 
 // Plain wallet utxos
@@ -109,7 +109,7 @@ describe("withdrawGenericStake", () => {
     stakeKey = Core.Ed25519PrivateKey.fromNormalBytes(crypto.randomBytes(32));
     let hash = (await stakeKey.toPublic()).hash().hex();
     stakeAddress = Core.RewardAccount.fromCredential({ type: Core.CredentialType.KeyHash, hash: Hash28ByteBase16(hash) }, NetworkId.Testnet);
-    world.emulator.accounts.set(stakeAddress, 1_234_000_000n);
+    world.emulator.accounts.set(stakeAddress, { balance: 1_234_000_000n });
   });
 
   function run(overrides: { stakeKey?: Core.Ed25519PrivateKey | undefined, retry?: any } = {}) {
@@ -130,7 +130,7 @@ describe("withdrawGenericStake", () => {
     let { tx, withdrawn } = await run();
 
     expect(withdrawn).toBe(1_234_000_000n);
-    expect(world.emulator.accounts.get(stakeAddress)).toBe(0n);
+    expect(world.emulator.accounts.get(stakeAddress)?.balance).toBe(0n);
     let after = walletUtxos(world).reduce((n, u) => n + u.output().amount().coin(), 0n);
     expect(after).toBe(before + withdrawn - tx.body().fee());
   });
@@ -143,7 +143,7 @@ describe("withdrawGenericStake", () => {
       retry: retry({
         approve: async () => {
           if (approvals++ == 0) {
-            world.emulator.accounts.set(stakeAddress, 1_300_000_000n);
+            world.emulator.accounts.set(stakeAddress, { balance: 1_300_000_000n });
           }
           return true;
         },
@@ -151,7 +151,7 @@ describe("withdrawGenericStake", () => {
     });
 
     expect(withdrawn).toBe(1_300_000_000n);
-    expect(world.emulator.accounts.get(stakeAddress)).toBe(0n);
+    expect(world.emulator.accounts.get(stakeAddress)?.balance).toBe(0n);
   });
 
   it("builds the withdrawal for the stake key's holder to co-sign in a dry run", async () => {
@@ -169,7 +169,7 @@ describe("withdrawGenericStake", () => {
   });
 
   it("refuses an empty balance", async () => {
-    world.emulator.accounts.set(stakeAddress, 0n);
+    world.emulator.accounts.set(stakeAddress, { balance: 0n });
     await expect(run()).rejects.toThrow(/No rewards to withdraw/);
     expect(world.provider.submissions.length).toBe(0);
   });
@@ -185,7 +185,7 @@ describe("withdrawPoolStakeRewards", () => {
     // As on mainnet, the treasury admin may withhold everything
     setTreasuryAllowance(world.emulator, 1n, 1n);
     stakeAddress = Core.RewardAccount.fromCredential({ type: Core.CredentialType.ScriptHash, hash: Hash28ByteBase16(blueprint.poolStake.hash) }, NetworkId.Testnet);
-    world.emulator.accounts.set(stakeAddress, 100_000_000n);
+    world.emulator.accounts.set(stakeAddress, { balance: 100_000_000n });
     withheldAddress = randomAddress();
   });
 
@@ -219,7 +219,7 @@ describe("withdrawPoolStakeRewards", () => {
 
     expect(withdrawn).toBe(100_000_000n);
     expect(withheld).toBe(98_000_000n);
-    expect(world.emulator.accounts.get(stakeAddress)).toBe(0n);
+    expect(world.emulator.accounts.get(stakeAddress)?.balance).toBe(0n);
     expect(split(tx)).toEqual({ treasury: [2_000_000n], withheld: [98_000_000n] });
   });
 
@@ -233,7 +233,7 @@ describe("withdrawPoolStakeRewards", () => {
   });
 
   it("pays the treasury a remainder too small for an output of its own", async () => {
-    world.emulator.accounts.set(stakeAddress, 2_500_000n);
+    world.emulator.accounts.set(stakeAddress, { balance: 2_500_000n });
     let { tx, withheld } = await run();
 
     expect(withheld).toBe(0n);
@@ -241,13 +241,13 @@ describe("withdrawPoolStakeRewards", () => {
   });
 
   it("leaves a balance under 2 ADA for next month", async () => {
-    world.emulator.accounts.set(stakeAddress, POOL_STAKE_TREASURY_AMOUNT - 1n);
+    world.emulator.accounts.set(stakeAddress, { balance: POOL_STAKE_TREASURY_AMOUNT - 1n });
     await expect(run()).rejects.toThrow(/leave it for next month/);
     expect(world.provider.submissions.length).toBe(0);
   });
 
   it("refuses an empty balance", async () => {
-    world.emulator.accounts.set(stakeAddress, 0n);
+    world.emulator.accounts.set(stakeAddress, { balance: 0n });
     await expect(run()).rejects.toThrow(/No rewards to withdraw/);
   });
 
@@ -255,6 +255,6 @@ describe("withdrawPoolStakeRewards", () => {
     let { tx } = await run({ retry: undefined });
     expect(tx.body().fee()).toBeGreaterThan(0n);
     expect(world.provider.submissions.length).toBe(0);
-    expect(world.emulator.accounts.get(stakeAddress)).toBe(100_000_000n);
+    expect(world.emulator.accounts.get(stakeAddress)?.balance).toBe(100_000_000n);
   });
 });

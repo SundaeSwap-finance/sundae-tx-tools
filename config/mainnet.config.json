@@ -1,0 +1,28 @@
+{
+  "network": "mainnet",
+  "walletAddress": "addr1v92m7sgckq0pc72xgldexa0lepe7gdwhxuq8k2kmcjxdh2skxa0m4",
+  "withheldAddress": "addr1v92m7sgckq0pc72xgldexa0lepe7gdwhxuq8k2kmcjxdh2skxa0m4",
+  "signers": "55bf4118b01e1c794647db9375ffc873e435d737007b2adbc48cdbaa",
+  "sundaeAssetId": "9a9693a9a37912a5097918f97918d15240c92ab729a0b7c4aa144d7753554e444145",
+  "v3": {
+    "poolAddress": [
+      "addr1z8srqftqemf0mjlukfszd97ljuxdp44r372txfcr75wrz2auzrlrz2kdd83wzt9u9n9qt2swgvhrmmn96k55nq6yuj4qw992w9",
+      "addr1x8srqftqemf0mjlukfszd97ljuxdp44r372txfcr75wrz26rnxqnmtv3hdu2t6chcfhl2zzjh36a87nmd6dwsu3jenqsslnz7e"
+    ],
+    "references": "references-mainnet",
+    "blueprint": "mainnet.blueprint.json"
+  },
+  "stable": {
+    "poolAddress": "addr1x9x70xsvzuvqqv9l7npksfwtd6vu4gq8h33j77y4vx3x64jrnxqnmtv3hdu2t6chcfhl2zzjh36a87nmd6dwsu3jenqskqe4x0",
+    "references": "references-stable-mainnet",
+    "blueprint": "plutus-stable-mainnet.json"
+  },
+  "genericStakeAddress": "stake1ux7ppl339txknchp9j7zejs94g8yxt3aaejat22fsdzwf2ssw6paf",
+  "poolStakeAddress": "stake179penqfa4kgmk799avtuyml4ppftcawnlfakaxhgwgevesggrke2g",
+  "preferredPoolsFile": "mainnet-preferred-pools.json",
+  "scooperAddressesFile": "scooper-addresses.json",
+  "delegatedScoopersFile": "delegated-scoopers.json",
+  "tokenHoldersDestination": "addr1q870hx86xk5qyt53za6vq578nqs6kd6cjssspna94u83vvkhy3954pmhklwxjz05vsx0qt4yw4a9275eldyrkp0c0hlqcjj7rf",
+  "yieldFarmingDestination": "addr1q9dn3wsrzuy62fu0lddzq8qzdyczqjle79p66cnydvf2lkwhy3954pmhklwxjz05vsx0qt4yw4a9275eldyrkp0c0hlq5ygnqp",
+  "txLogDir": "tx-log"
+}

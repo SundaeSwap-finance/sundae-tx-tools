@@ -20,8 +20,11 @@ import {
   ContentionProvider,
   FakeQueryProvider,
   FakeScooper,
+  Killed,
   STABLE_FEES,
+  STABLE_ORDER_HASH,
   STABLE_TOKEN,
+  V3_ORDER_HASH,
   blueprint,
   makePoolData,
   makeStablePool,
@@ -32,10 +35,6 @@ import {
   stablePoolAddress,
   withMapExtensions,
 } from "./testFixtures.ts";
-
-// A whole month's run against an emulated ledger: v3 and stable pools holding
-// fees, both stake addresses holding rewards, a market for the fake scooper to
-// fill orders against, and a stake key standing in for the co-signer.
 
 const SUNDAE = Core.AssetId("5d".repeat(28) + "53554e444145");
 const GENERIC_REWARDS = 40_000_000n;
@@ -97,13 +96,13 @@ async function makeMonth(): Promise<Month> {
   [...v3References, ...stableReferences].forEach((r) => emulator.addUtxo(r));
 
   let scriptAccount = (hash: string) => Core.RewardAccount.fromCredential({ type: Core.CredentialType.ScriptHash, hash: Hash28ByteBase16(hash) }, NetworkId.Testnet);
-  emulator.accounts.set(scriptAccount(blueprint.poolManage.hash), 0n);
-  emulator.accounts.set(scriptAccount(stableBlueprint.poolManage.hash), 0n);
+  emulator.accounts.set(scriptAccount(blueprint.poolManage.hash), { balance: 0n });
+  emulator.accounts.set(scriptAccount(stableBlueprint.poolManage.hash), { balance: 0n });
   let poolStakeAddress = scriptAccount(blueprint.poolStake.hash);
-  emulator.accounts.set(poolStakeAddress, POOL_STAKE_REWARDS);
+  emulator.accounts.set(poolStakeAddress, { balance: POOL_STAKE_REWARDS });
   let stakeKey = Core.Ed25519PrivateKey.fromNormalBytes(crypto.randomBytes(32));
   let genericStakeAddress = Core.RewardAccount.fromCredential({ type: Core.CredentialType.KeyHash, hash: Hash28ByteBase16((await stakeKey.toPublic()).hash().hex()) }, NetworkId.Testnet);
-  emulator.accounts.set(genericStakeAddress, GENERIC_REWARDS);
+  emulator.accounts.set(genericStakeAddress, { balance: GENERIC_REWARDS });
 
   // 2 ADA per stable token, 1 ADA per SUNDAE
   let query = new FakeQueryProvider();
@@ -116,16 +115,17 @@ async function makeMonth(): Promise<Month> {
   let provider = new ContentionProvider(emulator, blueprint.poolSpend.hash, scoopV3Pool);
   let blaze = await Blaze.from(provider, new HotSingleWallet(Ed25519PrivateNormalKeyHex(skey.hex()), NetworkId.Testnet, provider));
 
-  let saved: RunRecord | undefined = undefined;
+  let saved: Map<string, any | undefined> = new Map();
   let ctx: PipelineContext = {
+    network: "preview",
     blaze,
     provider,
     queryProvider: query,
     walletAddress: wallet,
     signers: pkh.hex(),
     sundaeAssetId: SUNDAE,
-    v3: { poolAddress: v3PoolAddress!.toBech32(), references: v3References.map((r) => r.input()), blueprint, skipPools: [] },
-    stable: { poolAddress: stablePoolAddress(pkh.hex()).toBech32(), references: stableReferences.map((r) => r.input()), blueprint: stableBlueprint, skipPools: [] },
+    v3: { poolAddresses: [v3PoolAddress!.toBech32()], references: v3References.map((r) => r.input()), blueprint, skipPools: [] },
+    stable: { poolAddresses: [stablePoolAddress(pkh.hex()).toBech32()], references: stableReferences.map((r) => r.input()), blueprint: stableBlueprint, skipPools: [] },
     genericStakeAddress,
     poolStakeAddress,
     preferredPools: { [STABLE_TOKEN]: { pool: stablePool.ident }, [SUNDAE]: { pool: sundaePool.ident } },
@@ -140,18 +140,25 @@ async function makeMonth(): Promise<Month> {
     tokenHoldersDestination: randomAddress(),
     yieldFarmingDestination: randomAddress(),
     change: { count: 10n, amount: 10_000_000n },
-    rewardBalance: async (stakeAddress) => emulator.accounts.get(stakeAddress) ?? 0n,
+    rewardBalance: async (stakeAddress) => emulator.accounts.get(stakeAddress)?.balance ?? 0n,
     retry: { approve: async () => true, maxAttempts: 3, retryDelayMs: 0, confirmationTimeoutMs: 0 },
     // Time passing between checks for settled orders is when the scooper acts
     orders: { confirmationTimeoutMs: 0, pollIntervalMs: 0, maxPolls: 10, sleep: async () => scooper.scoop() },
     store: {
-      read: async () => saved && structuredClone(saved),
-      write: async (record) => { saved = structuredClone(record); },
+      read: async (path) => structuredClone(saved.get(path)),
+      write: async (path, record) => {
+        saved.set(path, structuredClone(record));
+      },
+      readJSON: async (path) => structuredClone(saved.get(path)),
+      writeJSON: async (path, record) => {
+        saved.set(path, structuredClone(record));
+      },
     },
     txLogDir: "",
     allowPartialAllowance: false,
+    runFilePath: "run.json",
   };
-  return { emulator, provider, ctx, scooper, stakeKey, record: () => saved };
+  return { emulator, provider, ctx, scooper, stakeKey, record: () => saved.get("run.json") };
 }
 
 // The co-signer adds the stake key's witness, the wallet adds its own, and the
@@ -178,8 +185,21 @@ function walletAda(month: Month): bigint {
 
 function v3Fees(month: Month): bigint {
   return month.emulator.utxos()
-    .filter((u) => u.output().address().toBech32() == month.ctx.v3.poolAddress)
+    .filter((u) => u.output().address().toBech32() == month.ctx.v3.poolAddresses[0])
     .reduce((n, u) => n + decodePoolDatum(decoder(fromHex(u.output().datum()!.asInlineData()!.toCbor()))).protocolFees, 0n);
+}
+
+// A pool fee withdrawal pays the pool back first
+function isWithdrawalFrom(tx: Transaction, poolAddress: string): boolean {
+  return tx.body().outputs()[0]?.address().toBech32() == poolAddress;
+}
+
+function isStakeWithdrawalFrom(tx: Transaction, stakeAddress: Core.RewardAccount): boolean {
+  return [...(tx.body().withdrawals()?.keys() ?? [])].includes(stakeAddress);
+}
+
+function placesOrders(tx: Transaction): boolean {
+  return tx.body().outputs().some((o) => [V3_ORDER_HASH, STABLE_ORDER_HASH].includes(o.address().getProps().paymentPart?.hash as string));
 }
 
 async function runMonth(month: Month): Promise<string> {
@@ -212,8 +232,8 @@ describe("the monthly revenue run", () => {
       [month.ctx.genericStakeAddress!]: Number(GENERIC_REWARDS),
       [month.ctx.poolStakeAddress]: Number(POOL_STAKE_REWARDS - 2_000_000n),
     });
-    expect(month.emulator.accounts.get(month.ctx.genericStakeAddress!)).toBe(0n);
-    expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)).toBe(0n);
+    expect(month.emulator.accounts.get(month.ctx.genericStakeAddress!)?.balance).toBe(0n);
+    expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)?.balance).toBe(0n);
     expect(report.extraStableswapRevenue).toBe(Number(record.conversion!.ada));
     expect(report.extraStableswapRevenue).toBeGreaterThan(0);
     // Exactly the protocol fees the report asked for came out of the v3 pools
@@ -265,10 +285,115 @@ describe("the monthly revenue run", () => {
     expect(month.record()!.payout).toBeDefined();
   });
 
+  it("doesn't withdraw a pool's fees twice when a v3 withdrawal fails partway", async () => {
+    await coSign(month, await runStage1(month.ctx, "2026-10"));
+    let feesBefore = v3Fees(month);
+    // Decline the second v3 withdrawal, after the first has landed
+    let v3Withdrawals = 0;
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.v3.poolAddresses[0]) && ++v3Withdrawals == 2);
+    await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/Aborted/);
+    expect(v3Fees(month)).toBeLessThan(feesBefore);
+
+    month.ctx.retry.approve = async () => true;
+    await runStage2(month.ctx, () => CSV);
+    let report = JSON.parse(month.record()!.report!);
+    expect(feesBefore - v3Fees(month)).toBe(BigInt(report.payments.protocolFeesNeeded));
+  });
+
+  it("keeps what the first stable withdrawals withheld when the step fails partway", async () => {
+    let stableWithdrawals = 0;
+    month.ctx.retry.approve = async (tx) => !(isWithdrawalFrom(tx, month.ctx.stable.poolAddresses[0]) && ++stableWithdrawals == 2);
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/Aborted/);
+
+    month.ctx.retry.approve = async () => true;
+    await runStage1(month.ctx, "2026-10");
+    // Both pools' tokens are withheld (at the 1/1 allowance, all of them), so
+    // the conversion sells both
+    expect(month.record()!.stableWithdrawal!.withheld[STABLE_TOKEN]).toBe(String(2n * STABLE_FEES[2]));
+  });
+
+  // The process is killed right after a submission, with the transaction
+  // either on chain or still in the mempool, and the stage is run again
+  for (const crash of ["crash", "crashPending"] as const) {
+    describe(`when killed after submitting (${crash})`, () => {
+      // Kill the run after submitting the nth transaction that passes the test
+      function killAt(test: (tx: Transaction) => boolean, n: number) {
+        let seen = 0;
+        month.ctx.retry.approve = async (tx) => {
+          if (test(tx) && ++seen == n) {
+            month.provider.script = [crash];
+          }
+          return true;
+        };
+      }
+
+      it("doesn't withdraw the v3 fees again", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        let feesBefore = v3Fees(month);
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.v3.poolAddresses[0]), 2);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        await runStage2(month.ctx, () => CSV);
+        let report = JSON.parse(month.record()!.report!);
+        expect(feesBefore - v3Fees(month)).toBe(BigInt(report.payments.protocolFeesNeeded));
+      });
+
+      it("keeps what the stable withdrawal withheld", async () => {
+        killAt((tx) => isWithdrawalFrom(tx, month.ctx.stable.poolAddresses[0]), 2);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.record()!.stableWithdrawal!.withheld[STABLE_TOKEN]).toBe(String(2n * STABLE_FEES[2]));
+      });
+
+      it("records the whole pool stake withdrawal", async () => {
+        killAt((tx) => isStakeWithdrawalFrom(tx, month.ctx.poolStakeAddress), 1);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.record()!.poolStakeWithdrawal!.withdrawn).toBe(POOL_STAKE_REWARDS.toString());
+        expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)?.balance).toBe(0n);
+      });
+
+      it("converts the stable pool fees once", async () => {
+        killAt(placesOrders, 1);
+        await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(Killed);
+
+        await runStage1(month.ctx, "2026-10");
+        expect(month.scooper.filled.length).toBe(1);
+        // The same as a month that wasn't interrupted
+        let clean = await makeMonth();
+        await runStage1(clean.ctx, "2026-10");
+        expect(month.record()!.conversion).toEqual(clean.record()!.conversion);
+      });
+
+      it("buys SUNDAE once", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        let fills = month.scooper.filled.length;
+        killAt(placesOrders, 1);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        await runStage2(month.ctx, () => CSV);
+        expect(month.scooper.filled.length).toBe(fills + 1);
+      });
+
+      it("doesn't pay out twice", async () => {
+        await coSign(month, await runStage1(month.ctx, "2026-10"));
+        killAt((tx) => !!tx.auxiliaryData(), 1);
+        await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(Killed);
+
+        let payoutId = await runStage2(month.ctx, () => CSV);
+        let payouts = month.provider.submissions.filter((tx) => tx.auxiliaryData() && month.provider.landed.has(tx.getId()));
+        // A rebuild identical to the pending payout has the same id
+        expect([...new Set(payouts.map((tx) => tx.getId()))]).toEqual([payoutId]);
+      });
+    });
+  }
+
   it("rebuilds a generic stake withdrawal that can no longer land", async () => {
     let stale = await runStage1(month.ctx, "2026-10");
     // An epoch passes before the co-signer submits, and the balance grows
-    month.emulator.accounts.set(month.ctx.genericStakeAddress, GENERIC_REWARDS + 5_000_000n);
+    month.emulator.accounts.set(month.ctx.genericStakeAddress, { balance: GENERIC_REWARDS + 5_000_000n });
     await expect(coSign(month, stale)).rejects.toThrow(/does not match the actual reward balance/);
     await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/isn't confirmed/);
 
@@ -345,6 +470,24 @@ describe("the monthly revenue run", () => {
   it("won't continue another month's run", async () => {
     await runStage1(month.ctx, "2026-10");
     await expect(runStage1(month.ctx, "2026-11")).rejects.toThrow(/for 2026-10, not 2026-11/);
+  });
+
+  it("won't continue another network's run", async () => {
+    let genericTx = await runStage1(month.ctx, "2026-10");
+    let submitted = month.provider.submissions.length;
+    month.ctx.network = "mainnet";
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/for preview, not mainnet/);
+    await coSign(month, genericTx);
+    await expect(runStage2(month.ctx, () => CSV)).rejects.toThrow(/for preview, not mainnet/);
+    await expect(rebuildGenericStakeWithdrawal(month.ctx)).rejects.toThrow(/for preview, not mainnet/);
+    // Only the co-signer's submission
+    expect(month.provider.submissions.length).toBe(submitted + 1);
+  });
+
+  it("won't continue a run whose record doesn't say its network", async () => {
+    // As written before records said their network
+    await month.ctx.store.write("run.json", { month: "2026-10", makeChange: { txId: "00".repeat(32) } } as any);
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/for an unknown network, not preview/);
   });
 });
 

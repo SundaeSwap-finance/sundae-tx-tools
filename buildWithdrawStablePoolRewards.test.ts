@@ -183,8 +183,7 @@ describe("buildWithdrawStablePoolRewards", () => {
 
     emulator = new Emulator(
       [poolOutput, refOutput, manageRefOutput, settingsOutput],
-      hardCodedProtocolParams,
-      { evaluator: noopEvaluator },
+      { params: hardCodedProtocolParams, evaluator: noopEvaluator },
     );
 
     // Register a wallet with enough ADA for fees and collateral

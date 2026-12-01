@@ -1,0 +1,157 @@
+{
+"scoopers": {
+"AAA": {
+"old": "addr1vxhyt4hvf4jt0r305ju60n7ysx7jf6k02qjuccgrwr7vrkshcngvs",
+"new": "addr1v8shgv60r5zqalyseuek0hl7ga8gfs6vvdrhwge656zq5ks9ql8uk",
+"reward": "addr1q929f4pjs8kjqm7aerlw97h7vtu9pz4yg6dzc2qeta5s93u7t8xcy4eja5h7rjyj0xgq6s5jkrsv6q3pustravnayyuskjty56"
+},
+"ATLAS": {
+"old": "addr1vytkjutvprmngk8r4p3s3hmzxp8fjd0wsaqpvx3fnf7mrnca2zllh",
+"new": "addr1v9slrwhd528nlq6p8wf2055d9aa4ght33uhj37t3hy4n5ggx6z8rs",
+"reward": "addr1q8e8hdywh48a4se4h8q3tm2cams00ql6t3zynsml7ngevqcav98atv8gzhnhhkvdracu8fssvn0qc4ep7e40ye77hnfqazt6g5"
+},
+"AZUR": {
+"old": "addr1vygde9yp2aawptr69wpght5l9wsk8duuuucxn46l6cymezq6e34h2",
+"new": "addr1vx9ndqsh9sxa6dh29kclahvwh2knltjytxds3z2azwn94ksdjadau",
+"reward": "addr1qxgzhypl8nfthlt2sxexkrj0hytwyt0whvwq8hcpkwu5uevh2d0awddv94l64xm8lxuslum9p8sc6zkpkywk0yps29ysswldde"
+},
+"ATADA": {
+"old": "addr1vy9qsht76jq6pas2yqz80ys06kapcwr4lnfmvsl9wsjg02st9t5a4",
+"new": "addr1v9j3pglvpfhjw0334nyzl8e0lvyfgy65ngzpf84r0mudxwccapsss",
+"reward": "addr1v8f97ju7z8ez2y786vaax7m7s9c2un0v9waprjpfc7qnklcucwf42"
+},
+"AHL": {
+"old": "addr1v8yxaq66rvyn42qkzr7njd05v0899xffehkcka0hk5wwv3qsrzjk6",
+"new": "addr1v8q0npx2em6wk4q39clme6n63awzpsgp28ucysyedpf9jvc5zl4gp",
+"reward": "addr1qxnmd8cqegtys90n4m65sg0shnj92duzsfrgs72s9k9aeq274edwtp2pjfzpvrwcl65w2lmrsxz2dgp74urngvrthesqczkyek"
+},
+"BLADE": {
+"old": "addr1v8egzz2vur3lt9y5p72cqsjfwmm0p9rghj88ysrzgja36achvtdl4",
+"new": "addr1v8zcykvrhdz5m46rhm7pm4j7upvngenvg96sxpswr48773c4vvv9c",
+"reward": "addr1q9d6cl9mrwp90g0gd8gvyy2zg6q4lwdf2f37rtewpzqcf5q77c9haunxgs960zwr0dy32zwfw4w9fe6qnhwdrh02ptfqxqlh92"
+},
+"BLOCK": {
+"old": "addr1v9w27end5e8qyxltwpvzgjthrx7lewxu2a6f3flpnvdphrgfqkhuq",
+"new": "addr1v9c04r8gmk5nw24fklwf746k8y883yuhgnre25xv8gnyk7gak56qt",
+"reward": "addr1q99f4phpfpdd7hevarrmg8cy26jw4d2hzf644nra49yusx3mqycr2my6ykhdfjyqcqhjvxu7sqm998scuwkwztp9kl3q48px8j"
+},
+"BLOOM": {
+"old": "addr1v99l6xfd66pttn5fhukcvxc9sgnkz0629w4n54yy9ljrfsc9svfht",
+"new": "addr1v8mmz9675nmesrn30cvuwee3unn07w32c4sdc9axh68vypqgksny5",
+"reward": "addr1q90qwpclp5792svldktmc30apk3rdcdrky0dpjl8adnekegzhuadfp0dqmdqtnnluw82csumt09krjh3smjrf4mgxupq87etwl"
+},
+"BCSH": {
+"old": "addr1vyhljpyqhtsqfnf2l0gjqzn6lrfg7y4dj5p20yru2td6algzmujtc",
+"new": "addr1vx9qlh74v6jnwqtme6q8e0pz86cmqr5knwhpgezhuywym6q4rkfjv",
+"reward": "addr1vyv69pms4hfy68s250089g43g9z8rkncl8d0t7u7v2sjp2ghwwf8y"
+},
+"CCV": {
+"old": "addr1v8a9w93y6s6syent4z58sx25qm5jxr2mzu674ygswmedwmcn2zy8z",
+"new": "addr1v9yptvxqdlmsjrsy3ch5r2n74rjjua3qm69typnjla9hnasvgf3ty",
+"reward": "addr1v9mc9c2kfe5p8d8m5lypkgw87rzspaq8ajpl323cluugx8q30406n"
+},
+"CRDNS": {
+"old": "addr1v9q5qypszqhys9h8q0gdae66n0sgh0fc9h8hnucg027j9cqpgskvw",
+"new": "addr1vxawcsy2dlka8xkqgp9zlqkxua00qejempvkl8g27mspysgjk2s26",
+"reward": "addr1q8p6g53kzq9n8zm0cwkjxzyjhd50d4k9sc8n5uv4ux5d4ws0330qyaenlg4lcpyfrqsl6j8tervqmzfswkknftceqv9q6emyks"
+},
+"DIGI": {
+"old": "addr1vxa7t2nql8vhk8q07ya7q8rwdejyu2ftkenvgm0p0ywaq5sv7nmax",
+"new": "addr1v8lfx9dg68mr3fyrd60v89k58c0kh2ywgknltf0r0fmswxsxep4ls",
+"reward": "addr1qxyykut8wya7hgw4lv004uusuuv0ltdg5llsfdhz6zkmvkr8j8dklpt77773kndyw8xqf8zy44vd4t9ae30mzuwkfvkqdu35d0"
+},
+"DSHIN": {
+"old": "addr1vyu0d2sf8jp6dvdkqndecpkpejq0mzh7jnlzfmgxrlne4jsjh2chh",
+"new": "addr1v8rtp5dcsvmmj9g84fwxf940cjtl8x0d3xqvyp2yfr42kmql0z60s",
+"reward": "addr1q9e05sjy962f6pa8t06a6pa2q6q7t3n8gnwwm5x97ejfzmrl9hwhc3yex4jffj6uxveyw2sn0k4v57uuzmwtk8vdxcqshjust6"
+},
+"KIWI": {
+"old": "addr1v8t30hwhuxgvuwq5g3mv87a78dnjydxjjrv8g42xv9e6w5c03hvuy",
+"new": "addr1v8zt7vme3kuw223nexdfmaxqcz7du2fcgf06tqux0dt3xjsfpm243",
+"reward": "addr1q95x80gc7kpyqvvkuzyvz2neg5qyq5l8vkx72frdt3tg9aklfxfmeqv6aldfafpvdru5tnstjcxsh3pkgusn70eazfyq6rm63f"
+},
+"TERA": {
+"old": "addr1v95p4x355p0yv0me3kkdy40hk7954atz5lrmhx2vf5c867qph4aqe",
+"new": "addr1v8m7rqc2r7y94mtzljp5c80letwk32z536y0l59sqs9evzc5w7yd5",
+"reward": "addr1qxaj657xz2lwv93ltggve7aaqwse49wcljk6shn3ffpgd37negjypvmhg8q7z4ymzn242t0d2hdwg8h62w7vqm9h6deqru42p7"
+},
+"XSP": {
+"old": "addr1v9uqhzrquy3emg99yk5q750l8j58eydhc70v0cxd6kp2e8qx9u9e6",
+"new": "addr1vx42shg5ytfm5us4m74nyfzc37kjcsdeuanx48yrespdjxg4wy7k3",
+"reward": "addr1qx842aga3azughfv6p04p8u0t3z7fctfw9qjz0lyfuka9u43fxwpfqwl2j6x8kk4n5ed90k6gejlmcayvuw2uymkmm5sdtx6pp"
+},
+"WFFL": {
+"old": "addr1vxqqerxxf82fkcjkgueggzne6arcg99s2yg85f0d54x9fmqnnke45",
+"new": "addr1vywac4xwn4xn5ddqlarswcm0scnucjg3j7kyxkayln6dswqgxak79",
+"reward": "addr1q8yamz8rc33aq68rwm4dmwez5zaqt6alkfr4wehdvkt86jvpueq3e6tezsa5wzugtmkz4x08xu6pleccdk9g9t9fjfwqkafmvg"
+},
+"ITC": {
+"old": "addr1vyzv4sazuwjk9ah26l5685mmgs5z83ru3e0qat79enmw4hsvm94pd",
+"new": "addr1v896fdcmmr8vc4x9y67dw8dgfahhnetgvp89ws2fs4xmhpsp40hga",
+"reward": "addr1v95hjt0c0a5gfhynshhx52pcyhtyypdzwtgvlq79qv9xxngvd22zz"
+},
+"SIPO": {
+"old": "addr1v8xlrvspzq7ny637sgx7g87wd0rus4ul9ffzusa6nuq8ffs5dgq56",
+"new": "addr1v86jehkptl7v3t89j0wruqrcgk96q75vg7rxh2rxu325kmgrx37y5",
+"reward": "addr1q8aqydk3cp04vdsnlczuuyhm7rtsp82254xgfq00kqtwxzwqgmt20uqkg5ngps58yzhple3nfklgcqrcdlly9dng6wvqs8enm5"
+},
+"NERD": {
+"old": "addr1vydve3kqd8gz5ynqgjfnjmx0u0puntyaklr80pd2tqecwgq8c6jp9",
+"new": "addr1v9fadvfq38ty95alm3satu8nlh07adt02hwdt0teddwztggss3f0s",
+"reward": "addr1vxchjn69zy0h592pkt2ctw2ct990w40cyne2wslhmxqnyzccestsh"
+},
+"FAIR": {
+"old": "addr1vx766j3pvaydcspxt59a25ay4u8jj4tukevypg3k0sh2y7gladzp5",
+"new": "addr1v8wc5q5pfqsxz6cn0c8mfpf0mz4tx6r4mpyer89x32nvkuqfqy8gv",
+"reward": "addr1q82z7v5svedkf9w3s2ua994gtyt3m6f0e6s27xvcp6js8tdptvrk7aczujkl4z2zsz4lkypvl80cxgpkrzvw93wh35pqdprjfq"
+},
+"NEDS": {
+"old": "addr1v8r3w7q8umz2ulpw40amwgvcnneu5est4smunxeunkdfjys7pd85y",
+"new": "addr1vy9jxv5r2k6q6ecarf776vevd9lpg34wpwmnqxhj5lke2acygx2q3",
+"reward": "addr1qy98yp4hqcu7876nn0les8q2zyp5qn55rclqwzxu4vcf7ztsdzy30sel2zpupgrjl7gpswe5jxnwzrah5pxuc8jvhzlq7ymlka"
+},
+"PAUL": {
+"old": "addr1v89p6xajrczyza7nu7amtrjnrrfdfd0fj5zm7w0eyvvpvjskvqmuc",
+"new": "addr1vxt5wzwsp3s3d3ymugpdlf0gv58dfv7ydy9dpm9gppvdx9s6suw7c",
+"reward": "addr1qxa4srg6782ajwxdsng4dzeje25k836skz8w9pkzwvk8exfqcggv8pjynyqwegykdha9dndnfuwdhyvgdx6apja9zn4sha323m"
+},
+"FROG": {
+"old": "addr1v9x823wej8wpn34gshglwy2zkktt8j2g76n39ee6lp27mtg9vuqac",
+"new": "addr1vxe7cxj05adsey5347rn602nvk6x4v3wlu4u8ufd2pj9vxc93xsmc",
+"reward": "addr1qyvshd3y9z7x4y2zy4e89k8rfj7y0rvvg6kpluly5wdzf8s0tl9nemj47srjfq72gfk05hhh6u8ha8uk09xcyu5w8dcswv4fjg"
+},
+"NORTH": {
+"old": "addr1v8r2t970za8zlw7ckgxah8gewhvga63nhrf49k946v7g5psqg5fs8",
+"new": "addr1v9kganeshgdqyhwnyn9stxxgl7r4y2ejfyqjn88n7ncapvs4sugsd",
+"reward": "addr1qyvkqh30r6k9ggu0xpqs3elc4u9aaz82ha6mp99wh4zduean73t38mkt6ggv3h7vltdfcl0yg5g94q3xce8ht9uxxlrq6n2sdz"
+},
+"GROW": {
+"old": "addr1vxjnq3pasuc804es64llkjez80kgn57ujkrdx20w6dt7fvc4wfn5u",
+"new": "addr1v9a85q474wm8gyjawd9zfqt6a22stwg3x4qvcuh5aawzltcgd2mef",
+"reward": "addr1qxc9sjrqhk4h9g0m9d3tjm2h7llqrkftk8tp5andwrta7agcdjxg5yjuzzc94ap6m3snqvz25gxvuwdzwmgts6euaxuq8fzm3h"
+},
+"STI": {
+"old": "addr1vyakqmxguctd2ya4ujv5p9pq80gxmkvkhmn05qy7zesxjsgrk2frw",
+"new": "addr1vyk658ytkpn9n2ycsmmtyemm3kxv68pv060006jtaz9vgpqdflwv2",
+"reward": "addr1q9aunkspgqgsut6yvp0mevh6w69vdd82lz272jwacf9s9nx86luxe4rflen8kg5raarg9wzeyxypqr8p898xg5y3mrdqay43wl"
+},
+"TITAN": {
+"old": "addr1v80uswqqhe2sd7dyfh6992sce5ln0x0llhz7mjy7m3scwdsqzzjrs",
+"new": "addr1v8ustxgsdg2leg4l9q53ynwukydymn2nj9h5dusf69h3lwc7fqm2s",
+"reward": "addr1q9qnrlyw3tlkckz6ax0glflqamvdfs28vht86fr47yutpnu79x9rsmtyg4uy2u7qk4yqcgnthnx93ge2nzgt744wpcxs6jzdax"
+},
+"SKY": {
+"old": "addr1vxalsdnqeatddcn8mwtzuqe0sznf3ctk5pwcemy440sapasgpxx05",
+"new": "addr1v9m60nnuxn0hmjtvrf8jtzyrpm65shnu22mw9hv3u8fge0s26mnrj",
+"reward": "addr1q96j9l07h66ur7w3px4a0js7lqc6qes2pn26e4c3prp9d89n9l67lwhjczqr5ty95jjqs47ftk6hw6ec60dje8wn08esnup594"
+},
+"EASY": {
+"new": "addr1vym7kytt8lu2wrjtuautt6xnp5a5qssllenz9a4fs0m870cuhjk39",
+"reward": "addr1q8ratxgn92xkwgfhwx054lxyy7eel3maq6zj0xhe8hk6mf2rgt6vrx8paps567pa8qtj9wzah2gpfhme6933fq2vfmnsp7taxn"
+},
+"SUNDAE": {
+"new": "addr1v998zy8jct9p6p73ctf74dnyawprsdmzcjtwekmr8s9amyqsnm5pq",
+"reward": "addr1q998zy8jct9p6p73ctf74dnyawprsdmzcjtwekmr8s9amypx46vqg30efw267nkndhdrksmzlz3nmh0zwk9jyyml5uus65jdem"
+}
+}
+}

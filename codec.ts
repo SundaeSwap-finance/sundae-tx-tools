@@ -602,7 +602,8 @@ class Encoder {
     this.chunks = [];
   }
   public writeUInt8(n: bigint) {
-    this.chunks.push(Buffer.from([Number(n)]));
+    // Mask first: Number() loses the low bits of a bigint past 2^53
+    this.chunks.push(Buffer.from([Number(n & 0xffn)]));
   }
   public writeBytes(b: Buffer) {
     this.chunks.push(b);
@@ -1112,7 +1113,12 @@ export interface StablePoolDatum {
   linearAmplificationManager: Multisig | null,
 }
 
+// An integer that may be too big for 64 bits. Plutus encodes it as a plain
+// integer when it fits, so expect either.
 function decodeBignum(d: Decoder): bigint {
+  if (d.peek() != 0xc2n) {
+    return decodeInteger(d);
+  }
   let tag = d.readUInt8();
   if (tag == 0xc2n) {
     let bytes = decodeByteArray(d);
@@ -1174,6 +1180,10 @@ export function decodeStablePoolDatum(d: Decoder): StablePoolDatum {
 }
 
 function encodeBignum(e: Encoder, n: bigint) {
+  if (n <= 0xffffffffffffffffn) {
+    encodeInteger(e, n);
+    return;
+  }
   let hex = n.toString(16);
   if (hex.length % 2 === 1) hex = '0' + hex;
   let bytes = Buffer.from(hex, 'hex');

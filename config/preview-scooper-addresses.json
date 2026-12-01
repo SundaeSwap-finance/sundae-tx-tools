@@ -1,0 +1,7 @@
+{
+  "scoopers": {
+    "SUNDAE": { "new": "addr_test1vqp4mmnx647vyutfwugav0yvxhl6pdkyg69x4xqzfl4vwwck92a9t", "reward": "addr_test1vqp4mmnx647vyutfwugav0yvxhl6pdkyg69x4xqzfl4vwwck92a9t" },
+    "EXTRA1": { "new": "addr_test1vqcu9ceajw9g82j900ps7e0njh3fd9w5adjcmzzwedkkkfgyqt6r4", "reward": "addr_test1vqcu9ceajw9g82j900ps7e0njh3fd9w5adjcmzzwedkkkfgyqt6r4" },
+    "EXTRA2": { "new": "addr_test1vrx28nx2wgk0p7j9ngwnfqtm24w2aqm4skvq8qq28dslrjs43zf6c", "reward": "addr_test1vrx28nx2wgk0p7j9ngwnfqtm24w2aqm4skvq8qq28dslrjs43zf6c" }
+  }
+}

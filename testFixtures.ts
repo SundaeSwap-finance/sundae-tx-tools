@@ -15,7 +15,7 @@ import {
   TransactionOutput,
   TransactionUnspentOutput,
 } from "@blaze-cardano/core";
-import { Blaze, Core, HotSingleWallet } from "@blaze-cardano/sdk";
+import { Blaze, Core, HotSingleWallet, type Wallet } from "@blaze-cardano/sdk";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import {
   autoWithdrawRewards,
@@ -36,6 +36,7 @@ import {
   encodeSettingsDatum,
   encodeStablePoolDatum,
   withEncoderHex,
+  type SettingsDatum,
 } from "./codec.ts";
 import { fromHex } from "./util.ts";
 import { EContractVersion } from "@sundaeswap/core";
@@ -54,7 +55,15 @@ export type SubmitBehavior =
   // Accepted by the node, but never makes it into a block
   | "drop"
   // Lands on chain, but the next two confirmation checks don't see it
-  | "confirmLate";
+  | "confirmLate"
+  // Lands on chain, and then the process is killed while waiting for it
+  | "crash"
+  // Reaches the mempool, and then the process is killed while waiting for
+  // it. It lands just before the next submission.
+  | "crashPending";
+
+// What a test sees when the process is killed
+export class Killed extends Error {}
 
 // A copy of a pool output with SCOOP_FEE more fees, as a scoop would leave it
 export function scoopV3Pool(output: TransactionOutput): TransactionOutput {
@@ -96,8 +105,12 @@ export function inflatePoolFees(emulator: Emulator, pool: TransactionUnspentOutp
 // An emulator provider whose submissions can be scripted to misbehave. Every
 // accepted transaction is put in a block immediately.
 export class ContentionProvider extends EmulatorProvider {
+  // EmulatorProvider keeps its emulator private
+  private ledger: Emulator;
+
   constructor(emulator: Emulator, private poolScriptHash: string, private scoopPool: (output: TransactionOutput) => TransactionOutput) {
     super(emulator);
+    this.ledger = emulator;
   }
 
   // Behaviors for upcoming submissions, consumed in order. Submissions beyond
@@ -111,25 +124,50 @@ export class ContentionProvider extends EmulatorProvider {
   private hiddenChecks = new Map<string, number>();
   private stale = new Map<string, { utxo: TransactionUnspentOutput, remaining: number }>();
 
+  private pending: Transaction | undefined = undefined;
+  private killed = false;
+
   async postTransactionToChain(tx: Transaction): Promise<TransactionId> {
+    if (this.pending) {
+      let pending = this.pending;
+      this.pending = undefined;
+      await this.land(pending);
+    }
     this.submissions.push(tx);
     let behavior = this.script.shift() ?? "normal";
+    if (behavior == "crashPending") {
+      this.pending = tx;
+      this.killed = true;
+      return tx.getId();
+    }
+    if (behavior == "crash") {
+      this.killed = true;
+    }
     if (behavior == "scoopFirst") {
       this.scoopPoolsSpentBy(tx);
     }
     if (behavior == "drop") {
       return tx.getId();
     }
-    let id = await super.postTransactionToChain(tx);
-    this.emulator.stepForwardBlock();
-    this.landed.add(id);
+    let id = await this.land(tx);
     if (behavior == "confirmLate") {
       this.hiddenChecks.set(id, 2);
     }
     return id;
   }
 
+  private async land(tx: Transaction): Promise<TransactionId> {
+    let id = await super.postTransactionToChain(tx);
+    this.ledger.stepForwardBlock();
+    this.landed.add(id);
+    return id;
+  }
+
   async awaitTransactionConfirmation(txId: TransactionId, _timeout?: number): Promise<boolean> {
+    if (this.killed) {
+      this.killed = false;
+      throw new Killed(`Killed while waiting for ${txId}`);
+    }
     let hidden = this.hiddenChecks.get(txId) ?? 0;
     if (hidden > 0) {
       this.hiddenChecks.set(txId, hidden - 1);
@@ -151,13 +189,13 @@ export class ContentionProvider extends EmulatorProvider {
   // fees, as if a scooper got there first
   scoopPoolsSpentBy(tx: Transaction) {
     for (let input of tx.body().inputs().values()) {
-      let output = this.emulator.getOutput(input);
+      let output = this.ledger.getOutput(input);
       if (!output || output.address().getProps().paymentPart?.hash != this.poolScriptHash) {
         continue;
       }
       let spent = new TransactionUnspentOutput(input, output);
-      this.emulator.removeUtxo(input);
-      this.emulator.addUtxo(new TransactionUnspentOutput(
+      this.ledger.removeUtxo(input);
+      this.ledger.addUtxo(new TransactionUnspentOutput(
         new TransactionInput(TransactionId(crypto.randomBytes(32).toString("hex")), 0n),
         this.scoopPool(output),
       ));
@@ -173,7 +211,7 @@ export class ContentionProvider extends EmulatorProvider {
 export interface World {
   emulator: Emulator,
   provider: ContentionProvider,
-  blaze: Blaze<ContentionProvider, HotSingleWallet>,
+  blaze: Blaze<ContentionProvider, Wallet>,
   wallet: Core.Address,
   signer: string,
   poolAddress: Core.Address,
@@ -261,9 +299,19 @@ export function withMapExtensions(settings: TransactionUnspentOutput): Transacti
 // Replace the settings with ones that let the treasury admin withhold the
 // given fraction of a withdrawal
 export function setTreasuryAllowance(emulator: Emulator, numerator: bigint, denominator: bigint) {
+  updateSettings(emulator, (datum) => datum.treasuryAllowance = { numerator, denominator });
+}
+
+// Replace the settings with ones that also let pools delegate to the given
+// stake script
+export function authorizeStakingScript(emulator: Emulator, scriptHash: string) {
+  updateSettings(emulator, (datum) => datum.authorizedStakingKeys.push({ tag: 122n, cred: fromHex(scriptHash) }));
+}
+
+function updateSettings(emulator: Emulator, update: (datum: SettingsDatum) => void) {
   let settings = emulator.utxos().find((u) => u.output().address().getProps().paymentPart?.hash == blueprint.settingsSpend.hash)!;
   let datum = decodeSettingsDatum(decoder(fromHex(settings.output().datum()!.asInlineData()!.toCbor())));
-  datum.treasuryAllowance = { numerator, denominator };
+  update(datum);
   // The decoder skips the extensions, which the fixture settings always have
   // as the empty map (see withMapExtensions)
   datum.extensions = Buffer.from([0xa0]);
@@ -325,7 +373,7 @@ export async function makeWorld(kind: "v3" | "stable" = "v3", stableFees = STABL
     type: Core.CredentialType.ScriptHash,
     hash: Hash28ByteBase16(poolBlueprint.poolManage.hash),
   }, NetworkId.Testnet);
-  emulator.accounts.set(poolManageAccount, 0n);
+  emulator.accounts.set(poolManageAccount, { balance: 0n });
 
   let provider = new ContentionProvider(emulator, poolBlueprint.poolSpend.hash, kind == "v3" ? scoopV3Pool : scoopStablePool);
   let funding = new HotSingleWallet(Ed25519PrivateNormalKeyHex(skey.hex()), NetworkId.Testnet, provider);
@@ -343,9 +391,9 @@ export async function makeWorld(kind: "v3" | "stable" = "v3", stableFees = STABL
   };
 }
 
-export function runAutoWithdraw(world: World, needed: bigint, overrides: { approve?: (tx: Transaction) => Promise<boolean>, maxAttempts?: number, stable?: boolean, skipPools?: string[] } = {}) {
+export function runAutoWithdraw(world: World, needed: bigint, overrides: { approve?: (tx: Transaction) => Promise<boolean>, maxAttempts?: number, stable?: boolean, skipPools?: string[], poolAddresses?: string[] } = {}) {
   return autoWithdrawRewards({
-    poolAddress: world.poolAddress.toBech32(),
+    poolAddresses: overrides.poolAddresses ?? [world.poolAddress.toBech32()],
     needed,
     walletAddress: world.wallet,
     blueprint,

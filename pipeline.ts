@@ -1,29 +1,31 @@
-// The monthly revenue run, as two stages around the one step we can't
-// automate, the co-signed generic stake withdrawal:
+// This script runs the v3 revenue withdrawals and payments.
 //
-//   stage 1: make change, withdraw the stable pool fees, convert them to ada,
-//            withdraw the pool stake rewards, and build the generic stake
-//            withdrawal for the co-signer
-//   (the co-signer signs and submits the generic stake withdrawal)
-//   stage 2: confirm the generic stake withdrawal, build the report from the
-//            amounts withdrawn, withdraw the v3 protocol fees it needs, buy
-//            SUNDAE for yield farming, and pay out
+// The pipeline consists of two stages:
+//   stage 1:
+//     - make enough change utxos for all subsequent steps
+//     - withdraw stable pool fees
+//     - convert stable pool fees to ada
+//     - withdraw pool stake rewards
+//     - build and save a withdrawal for the multisig pool stake address
+//   stage 2:
+//     - confirm that the multisig withdrawal has been submitted
+//     - build revenue report
+//     - withdraw v3 protocol fees
+//     - buy SUNDAE for yield farming
+//     - pay out
 //
-// Each step's result goes into the month's run record as soon as the step is
-// done, and a step that's already in the record isn't run again. So a stage
-// that fails can be rerun to pick up where it left off, and rerunning a
-// finished stage does nothing. A step that fails partway through itself (say,
-// after the first of several withdrawals) needs looking at by hand.
+// Between stage 1 and stage 2, the multisig pool stake withdrawal must be
+// manually signed and submitted. On preview, the multisig pool stake
+// withdrawal is skipped, so stage 2 can be run immediately after stage 1
+// finishes.
 //
-// A network with no generic stake address (preview) skips the co-signed
-// withdrawal, so stage 2 can follow stage 1 straight away.
+// A "run record" is updated with the status of each operation to prevent
+// double-spending and support continuing a pipeline run that terminated
+// prematurely. Most steps are required to spend a pre-determined change
+// utxo on each attempt, to ensure that the same step cannot run more
+// than once. In particular, this prevents accidentally withdrawing
+// multiple times from one pool.
 //
-// The pipeline needs a treasury allowance of 1/1, as on mainnet. Everything a
-// withdrawal takes is revenue to pay out, but the payout can only spend what
-// reaches the wallet; with a smaller allowance, most of it would go to the
-// treasury instead. allowPartialAllowance lets a test run (preview is at 1/10)
-// carry on anyway: the report then counts only what reached the wallet, and
-// the wallet's own funds make up most of the v3 protocol fees.
 import * as fs from "node:fs";
 import minimist from "minimist";
 import { Core } from "@blaze-cardano/sdk";
@@ -44,8 +46,11 @@ import {
   defaultConvertAssetsTiming,
   defaultRetryOptions,
   displayPreviousMonth,
+  fileRunStore,
   makeChangeUtxos,
-  payout,
+  buildPayout,
+  journaledAnchor,
+  submitAndAwaitWithRetry,
   payoutChangeNeeded,
   readReferences,
   readSettingsDatum,
@@ -54,8 +59,11 @@ import {
   withdrawGenericStake,
   withdrawPoolStakeRewards,
   type Blueprint,
+  type Journal,
+  type JournalEntry,
   type RetryOptions,
   type RewardBalance,
+  type RunStore,
   type SwapQueryProvider,
 } from "./index.ts";
 import { buildReport, parseScooperCsv, reportToJson } from "./report.ts";
@@ -65,6 +73,8 @@ import { applyConfig, readConfig, type NetworkConfig } from "./config.ts";
 export interface RunRecord {
   // The month being paid out, as YYYY-MM
   month: string,
+  // So that a run on one network never picks up another network's record
+  network: NetworkConfig["network"],
   // Stage 1
   makeChange?: { txId: string },
   stableWithdrawal?: { withheld: Record<string, string> },
@@ -77,6 +87,17 @@ export interface RunRecord {
   v3Withdrawal?: { withheld: Record<string, string> },
   sundaePurchase?: { sundae: string },
   payout?: { txId: string },
+  // The transactions the steps have submitted, by step and then by key
+  journal?: Record<string, JournalEntry>,
+}
+
+// The run record, if there is one, after checking it's this network's
+async function readRecord(ctx: PipelineContext): Promise<RunRecord | undefined> {
+  let record = await ctx.store.readJSON(ctx.runFilePath);
+  if (record && record.network != ctx.network) {
+    throw new Error(`The run record is for ${record.network ?? "an unknown network"}, not ${ctx.network}`);
+  }
+  return record;
 }
 
 function stage1Steps(ctx: PipelineContext): (keyof RunRecord)[] {
@@ -84,27 +105,15 @@ function stage1Steps(ctx: PipelineContext): (keyof RunRecord)[] {
   return ctx.genericStakeAddress ? [...steps, "genericStakeWithdrawal"] : steps;
 }
 
-// Where a month's run record lives: a file locally, S3 in a Lambda
-export interface RunStore {
-  read(): Promise<RunRecord | undefined>,
-  write(record: RunRecord): Promise<void>,
-}
-
-export function fileRunStore(path: string): RunStore {
-  return {
-    read: async () => fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : undefined,
-    write: async (record) => fs.writeFileSync(path, JSON.stringify(record, null, 2) + "\n"),
-  };
-}
-
 interface ProtocolContext {
-  poolAddress: string,
+  poolAddresses: string[],
   references: Core.TransactionInput[],
   blueprint: Blueprint,
   skipPools: string[],
 }
 
 export interface PipelineContext {
+  network: NetworkConfig["network"],
   blaze: Blaze<Provider, Wallet>,
   provider: Provider,
   queryProvider: SwapQueryProvider,
@@ -155,7 +164,7 @@ async function step<K extends keyof RunRecord>(ctx: PipelineContext, record: Run
   console.log(`${name}...`);
   let result = await run();
   record[name] = result;
-  await ctx.store.write(record);
+  await ctx.store.write(ctx.runFilePath, record);
   return result;
 }
 
@@ -163,10 +172,22 @@ function json(value: { toJSON(): string }): Record<string, string> {
   return JSON.parse(value.toJSON());
 }
 
+// A step's part of the journal in the run record, written to the store with
+// every entry
+function stepJournal(ctx: PipelineContext, record: RunRecord, name: keyof RunRecord): Journal {
+  return {
+    get: (key) => record.journal?.[`${name}/${key}`],
+    put: async (key, entry) => {
+      record.journal = { ...record.journal, [`${name}/${key}`]: entry };
+      await ctx.store.write(ctx.runFilePath, record);
+    },
+  };
+}
+
 // Stage 1. Returns the generic stake withdrawal for the co-signer to sign and
 // submit, if there is one.
 export async function runStage1(ctx: PipelineContext, month: string): Promise<Core.Transaction | undefined> {
-  let record = await ctx.store.read() ?? { month };
+  let record = await readRecord(ctx) ?? { month, network: ctx.network };
   if (record.month != month) {
     throw new Error(`The run record is for ${record.month}, not ${month}`);
   }
@@ -207,13 +228,14 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   let stable = await step(ctx, record, "stableWithdrawal", async () => {
     // The conversion needs a pool for every token, and it's too late to find
     // that out once they're withdrawn
-    let unconvertible = (await stableWithdrawalTokens(ctx.provider, ctx.stable.poolAddress, ctx.stable.skipPools)).filter((token) => !ctx.preferredPools[token]);
+    let unconvertible = (await stableWithdrawalTokens(ctx.provider, ctx.stable.poolAddresses, ctx.stable.skipPools)).filter((token) => !ctx.preferredPools[token]);
     if (unconvertible.length > 0) {
       throw new Error(`No preferred pool to convert ${unconvertible.join(", ")} to ada; add one before withdrawing the stable pool fees`);
     }
     let { withheld } = await autoWithdrawRewards({
       ...withdrawalOptions,
-      poolAddress: ctx.stable.poolAddress,
+      journal: stepJournal(ctx, record, "stableWithdrawal"),
+      poolAddresses: ctx.stable.poolAddresses,
       needed: 0n,
       blueprint: ctx.v3.blueprint,
       stableBlueprint: ctx.stable.blueprint,
@@ -225,7 +247,7 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   });
 
   await step(ctx, record, "conversion", async () => {
-    let ada = await convertAssetsToAda({ ...orderOptions, assets: stable.withheld, minSwapReturn: 1n });
+    let ada = await convertAssetsToAda({ ...orderOptions, journal: stepJournal(ctx, record, "conversion"), assets: stable.withheld, minSwapReturn: 1n });
     return { ada: ada.toString() };
   });
 
@@ -235,6 +257,7 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
       stakeAddress: ctx.poolStakeAddress,
       rewardBalance: ctx.rewardBalance,
       blueprint: ctx.v3.blueprint,
+      journal: stepJournal(ctx, record, "poolStakeWithdrawal"),
     });
     return { txId: tx.getId(), withdrawn: withdrawn.toString(), withheld: withheld.toString() };
   });
@@ -267,7 +290,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
   if (!ctx.genericStakeAddress) {
     throw new Error("There's no generic stake address in the config");
   }
-  let record = await ctx.store.read();
+  let record = await readRecord(ctx);
   if (!record?.genericStakeWithdrawal) {
     throw new Error("Stage 1 hasn't built the generic stake withdrawal yet");
   }
@@ -278,7 +301,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
     throw new Error(`The generic stake withdrawal ${record.genericStakeWithdrawal.txId} landed; run stage 2`);
   }
   record.genericStakeWithdrawal = await buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress);
-  await ctx.store.write(record);
+  await ctx.store.write(ctx.runFilePath, record);
   return Core.Transaction.fromCbor(Core.TxCBOR(record.genericStakeWithdrawal.tx));
 }
 
@@ -286,7 +309,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
 // scooper report CSV is only read if the report hasn't been built yet. Returns
 // the payout's transaction id.
 export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string) | undefined): Promise<string> {
-  let record = await ctx.store.read();
+  let record = await readRecord(ctx);
   let missing = stage1Steps(ctx).filter((name) => !record?.[name]);
   if (!record || missing.length > 0) {
     throw new Error(`Stage 1 isn't finished (missing ${missing.join(", ")})`);
@@ -339,13 +362,14 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
       retry: ctx.retry,
       txLogDir: ctx.txLogDir,
       todo: undefined,
-      poolAddress: ctx.v3.poolAddress,
+      poolAddresses: ctx.v3.poolAddresses,
       needed: report.payments.protocolFeesNeeded,
       blueprint: ctx.v3.blueprint,
       stableBlueprint: undefined,
       references: ctx.v3.references,
       skipPools: ctx.v3.skipPools,
       stable: false,
+      journal: stepJournal(ctx, record, "v3Withdrawal"),
     });
     return { withheld: json(withheld) };
   });
@@ -359,61 +383,67 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
       preferredPools: ctx.preferredPools,
       approve: ctx.retry.approve,
       ...ctx.orders,
+      journal: stepJournal(ctx, record, "sundaePurchase"),
       asset: ctx.sundaeAssetId,
       amount: report.payments.yieldFarming,
     });
     return { sundae: received.get(ctx.sundaeAssetId).toString() };
   });
 
-  // Recorded as soon as it's submitted, so a rerun waits for this payout
-  // rather than making another
   let paid = await step(ctx, record, "payout", async () => {
     let yieldFarmingAmount = BigInt(purchase.sundae);
-    let tx = await payout({
+    // The SUNDAE is in the payout of the purchase order, which has settled
+    let collect = async () => [...await collectChangeMa(ctx.provider, ctx.walletAddress, payoutChangeNeeded(report, ctx.sundaeAssetId, yieldFarmingAmount), true)];
+    let journal = stepJournal(ctx, record, "payout");
+    // Every attempt spends the first change utxo, as journaled, so the
+    // payout can only ever land once
+    let anchor = await journaledAnchor(journal, "0", async () => (await collect())[0]);
+    let build = async () => buildPayout({
       blaze: ctx.blaze,
-      // The SUNDAE is in the payout of the purchase order, which has settled
-      changeUtxos: await collectChangeMa(ctx.provider, ctx.walletAddress, payoutChangeNeeded(report, ctx.sundaeAssetId, yieldFarmingAmount), true),
+      changeUtxos: [anchor, ...(await collect()).filter((u) => u.input().toCbor() != anchor.input().toCbor())],
       report,
       tokenHoldersDestination: ctx.tokenHoldersDestination,
       yieldFarmingDestination: ctx.yieldFarmingDestination,
       yieldFarmingAmount,
       scooperPayments: payments,
-      approve: ctx.retry.approve,
+      approve: undefined,
       addresses,
       txLogDir: ctx.txLogDir,
       sundaeAssetId: ctx.sundaeAssetId,
       month: record.month,
     });
+    let tx = await submitAndAwaitWithRetry(ctx.blaze, ctx.retry, anchor, build, { journal, key: "0", plan: {} });
     return { txId: tx.getId() };
   });
-  if (!(await ctx.provider.awaitTransactionConfirmation(Core.TransactionId(paid.txId), ctx.retry.confirmationTimeoutMs))) {
-    throw new Error(`The payout ${paid.txId} was submitted but isn't confirmed yet; check it on chain before doing anything else`);
-  }
   console.log(`Paid out ${record.month} in ${paid.txId}`);
   return paid.txId;
 }
 
 // The pipeline context for a config, on the real network
-export async function cliContext(argv: any, config: NetworkConfig, store: RunStore): Promise<PipelineContext> {
-  let { blaze, provider } = await setupBlaze(argv);
+export async function cliContext(argv: any, config: NetworkConfig, store: RunStore, runFilePath: string, approver: Approver): Promise<PipelineContext> {
+  let { blaze, provider } = await setupBlazeWithStore(store, argv);
   let address = (a: string) => Core.addressFromBech32(a);
-  let readJson = (path: string) => JSON.parse(fs.readFileSync(path, "utf8"));
   let required = <T>(value: T | undefined, name: string): T => {
     if (value === undefined) {
       throw new Error(`The pipeline needs ${name} in the config`);
     }
     return value;
   };
+  let blueprint = await store.read(p.blueprint);
   // Config values, as applyConfig gave them to the command line flags
   let configured = (flag: string) => required(argv[flag], flag);
   let protocol = (p: typeof config.v3, name: string): ProtocolContext => {
     if (!p?.poolAddress || !p.references || !p.blueprint) {
       throw new Error(`The pipeline needs ${name}.poolAddress, ${name}.references and ${name}.blueprint in the config`);
     }
-    return { poolAddress: p.poolAddress, references: readReferences(p.references), blueprint: decodeBlueprint(fs.readFileSync(p.blueprint, "utf8")), skipPools: p.skipPools ?? [] };
+    return { poolAddresses: [p.poolAddress].flat(), references: readReferences(p.references), blueprint: decodeBlueprint(blueprint), skipPools: p.skipPools ?? [] };
   };
-  let approve = await cliApprover(!!argv.forceSubmit);
+  let approve = await approver(!!argv.forceSubmit);
+  let scooperAddressesJson = await store.read(configured("scooperAddresses"));
+  let preferredPools = await store.readJSON(configured("preferredPoolsFile"));
+  let delegatedScoopers = await store.readJSON(configured("delegatedScoopersFile"));
   return {
+    network: config.network,
     blaze,
     provider,
     queryProvider: new QueryProviderSundaeSwap(argv.mainnet ? "mainnet" : "preview"),
@@ -424,9 +454,9 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     stable: protocol(config.stable, "stable"),
     genericStakeAddress: config.genericStakeAddress as Core.RewardAccount | undefined,
     poolStakeAddress: required(config.poolStakeAddress, "poolStakeAddress") as Core.RewardAccount,
-    preferredPools: readJson(configured("preferredPoolsFile")),
-    scooperAddressesJson: fs.readFileSync(configured("scooperAddresses"), "utf8"),
-    delegatedScoopers: readJson(configured("delegatedScoopersFile")),
+    preferredPools,
+    scooperAddressesJson,
+    delegatedScoopers,
     tokenHoldersDestination: address(configured("tokenHoldersDestination")),
     yieldFarmingDestination: address(configured("yieldFarmingDestination")),
     change: { count: BigInt(argv.changeCount ?? 20), amount: BigInt(argv.changeAmount ?? 10_000_000) },
@@ -436,6 +466,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     store,
     txLogDir: argv.txLogDir,
     allowPartialAllowance: !!argv.allowPartialAllowance,
+    runFilePath,
   };
 }
 
@@ -444,14 +475,14 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
 // bun run pipeline.ts --config mainnet.config.json --rebuildGenericStake [--month YYYY-MM]
 // The month defaults to last month, and its record to run-YYYY-MM.json.
 if (import.meta.main) {
-  let argv = minimist(process.argv.slice(2));
+  let argv: Record<string, any> = minimist(process.argv.slice(2));
   if (!argv.config) {
     throw new Error("Expected --config");
   }
   let config = readConfig(argv.config);
   argv = applyConfig(argv, config);
   let month = argv.month ?? displayPreviousMonth(new Date());
-  let ctx = await cliContext(argv, config, fileRunStore(argv.runFile ?? `run-${month}.json`));
+  let ctx = await cliContext(argv, config, fileRunStore, argv.runFile ?? `run-${month}.json`, cliApprover);
   if (argv.rebuildGenericStake) {
     let tx = await rebuildGenericStakeWithdrawal(ctx);
     console.log(`Rebuilt the generic stake withdrawal for the co-signer: ${tx.toCbor()}`);
