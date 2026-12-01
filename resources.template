@@ -30,6 +30,18 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+  # The pipeline wallet's signing key (also the treasury admin) and the
+  # Blockfrost key. The stack creates it with empty values; set the real ones
+  # with `aws secretsmanager put-secret-value`. Retained, so deleting the stack
+  # never deletes the key.
+  PipelineSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${Env}-${S3Prefix}'
+      Description: 'v3 revenue pipeline keys: {"skeyCborHex": "<cardano-cli signing key cborHex>", "blockfrostProjectId": "..."}'
+      SecretString: '{"skeyCborHex": "", "blockfrostProjectId": ""}'
   LambdaRole:
     Type: AWS::IAM::Role
     Properties:
@@ -56,6 +68,11 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3:::${ConfigBucket}/*'
                   - !Sub 'arn:aws:s3:::${ConfigBucket}'
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:GetSecretValue'
+                Resource:
+                  - !Ref PipelineSecret
 
   BunRuntimeLayer:
     Type: AWS::Lambda::LayerVersion
@@ -85,6 +102,7 @@ Resources:
       Environment:
         Variables:
           ENV: !Ref Env
+          SECRET_ARN: !Ref PipelineSecret
       Tags:
         - Key: 'Version'
           Value: !Ref Version
