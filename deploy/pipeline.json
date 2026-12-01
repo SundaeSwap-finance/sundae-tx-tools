@@ -1,0 +1,138 @@
+{
+  "pipeline": {
+    "name": "sundae-tx-tools",
+    "roleArn": "arn:aws:iam::113073460856:role/service-role/SundaeSwap",
+    "artifactStore": {
+      "type": "S3",
+      "location": "codepipeline-us-east-2-532999128175"
+    },
+    "stages": [
+      {
+        "name": "Source",
+        "actions": [
+          {
+            "name": "Source",
+            "actionTypeId": {
+              "category": "Source",
+              "owner": "AWS",
+              "provider": "CodeStarSourceConnection",
+              "version": "1"
+            },
+            "runOrder": 1,
+            "configuration": {
+              "BranchName": "main",
+              "ConnectionArn": "arn:aws:codestar-connections:us-east-2:113073460856:connection/e8d06f1f-01d7-48c0-b8e2-da4f49a98f98",
+              "FullRepositoryId": "SundaeSwap-finance/sundae-tx-tools",
+              "OutputArtifactFormat": "CODE_ZIP"
+            },
+            "outputArtifacts": [
+              {
+                "name": "SourceArtifact"
+              }
+            ],
+            "inputArtifacts": [],
+            "region": "us-east-2",
+            "namespace": "SourceVariables"
+          }
+        ]
+      },
+      {
+        "name": "Build",
+        "actions": [
+          {
+            "name": "Build",
+            "actionTypeId": {
+              "category": "Build",
+              "owner": "AWS",
+              "provider": "CodeBuild",
+              "version": "1"
+            },
+            "runOrder": 1,
+            "configuration": {
+              "ProjectName": "build-generic-7"
+            },
+            "outputArtifacts": [
+              {
+                "name": "BuildArtifacts"
+              }
+            ],
+            "inputArtifacts": [
+              {
+                "name": "SourceArtifact"
+              }
+            ],
+            "region": "us-east-2",
+            "namespace": "BuildVariables"
+          }
+        ]
+      },
+      {
+        "name": "Mainnet",
+        "actions": [
+          {
+            "name": "Approval",
+            "actionTypeId": {
+              "category": "Approval",
+              "owner": "AWS",
+              "provider": "Manual",
+              "version": "1"
+            },
+            "runOrder": 2,
+            "configuration": {
+              "NotificationArn": "arn:aws:sns:us-east-2:113073460856:AnnounceDeployments"
+            },
+            "outputArtifacts": [],
+            "inputArtifacts": [],
+            "region": "us-east-2"
+          },
+          {
+            "name": "DeployMainnetBackend",
+            "actionTypeId": {
+              "category": "Deploy",
+              "owner": "AWS",
+              "provider": "CloudFormationStackSet",
+              "version": "1"
+            },
+            "runOrder": 3,
+            "configuration": {
+              "AdministrationRoleArn": "arn:aws:iam::113073460856:role/SundaeStackSetAdministratorRole",
+              "Capabilities": "CAPABILITY_NAMED_IAM",
+              "DeploymentTargets": "705895683800",
+              "ExecutionRoleName": "SundaeStackSetExecutionRole",
+              "Parameters": "ParameterKey=Env,ParameterValue=mainnet\nParameterKey=Version,ParameterValue=#{BuildVariables.VERSION}\nParameterKey=S3Bucket,ParameterValue=codebuild-artifacts-us-east-2-113073460856\nParameterKey=S3Prefix,ParameterValue=sundae-v3-revenue-pipeline\nParameterKey=S3PrefixLayer,ParameterValue=sundae-v3-revenue-pipeline-layer",
+              "Regions": "us-east-2",
+              "StackSetName": "mainnet-sundae-tx-tools",
+              "TemplatePath": "BuildArtifacts::target/resources.template"
+            },
+            "outputArtifacts": [],
+            "inputArtifacts": [
+              {
+                "name": "BuildArtifacts"
+              }
+            ],
+            "region": "us-east-2"
+          }
+        ]
+      }
+    ],
+    "executionMode": "SUPERSEDED",
+    "pipelineType": "V2",
+    "triggers": [
+      {
+        "providerType": "CodeStarSourceConnection",
+        "gitConfiguration": {
+          "sourceActionName": "Source",
+          "push": [
+            {
+              "branches": {
+                "includes": [
+                  "main"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
