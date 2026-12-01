@@ -40,6 +40,7 @@ import {
   decodePoolDatum,
   decodeSettingsDatum,
   decodeStablePoolDatum,
+  multisigFromJson,
   encoder,
   withEncoder,
   withEncoderHex,
@@ -1110,6 +1111,10 @@ export async function updateSettingsDatum(argv: any) {
   let settingsDatum = decodeSettingsDatum(decoder(fromHex(settingsDatumCbor)));
   // Empty CBOR map; extensions is Pairs<Int, Data> on-chain
   settingsDatum.extensions = Buffer.from([0xa0]);
+  // Only the settings admin may change the treasury admin
+  if (argv.treasuryAdmin) {
+    settingsDatum.treasuryAdmin = multisigFromJson(JSON.parse(argv.treasuryAdmin));
+  }
 
   let newSettingsDatumCbor = withEncoderHex(encodeSettingsDatum, settingsDatum);
   console.log(`old settings datum: ${settingsDatumCbor}`);
