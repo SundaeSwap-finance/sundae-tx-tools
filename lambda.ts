@@ -1,9 +1,12 @@
 import { S3Client } from "bun";
+import { SecretsManagerClient, GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 
-export function s3RunStore(bucket: string): RunStore {
+export function lambdaRunStore(bucket: string): RunStore {
   const client = new S3Client({
     bucket,
   });
+  // Region comes from AWS_REGION, which Lambda sets automatically
+  const secretsClient = new SecretsManagerClient({});
   return {
     read: async function(path: string) {
       const s3file: S3File = client.file(path);
@@ -15,7 +18,7 @@ export function s3RunStore(bucket: string): RunStore {
         return undefined;
       }
     },
-    write: async function(path: string, record: any) {
+    write: async function(path: string, content: string) {
       const s3file: S3File = client.file(path);
       await s3file.write(content, {
         type: "text/plain",
@@ -37,7 +40,21 @@ export function s3RunStore(bucket: string): RunStore {
         type: "application/json",
       });
     },
-
+    readSecret: async function(secretName: string) {
+      try {
+        const command = new GetSecretValueCommand({
+          SecretId: secretName,
+        });
+        const response = await secretsClient.send(command);
+        if (!response.SecretString) {
+          throw new Error(`Secret ${secretName} has no string value.`);
+        }
+        return response.SecretString;
+      } catch (e) {
+        console.error(`Failed to retrieve secret "${secretName}":`, e);
+        throw e;
+      }
+    },
   };
 }
 
@@ -81,8 +98,12 @@ export default {
       });
     } else if (request.method == "POST" && path == "/pipeline1") {
       try {
-        let store = lambdaRunStore();
-        let config = readConfig(store, "config");
+        let bucket = process.env.CONFIG_BUCKET;
+        if (!bucket) {
+          throw new Error("CONFIG_BUCKET environment variable is not set");
+        }
+        let store = lambdaRunStore(bucket);
+        let config = await readConfig(store, "config");
         // No command-line overrides in lambda context
         let argv = applyConfig({}, config);
         let month = argv.month ?? displayPreviousMonth(new Date());

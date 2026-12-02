@@ -153,6 +153,7 @@ async function makeMonth(): Promise<Month> {
       writeJSON: async (path, record) => {
         saved.set(path, structuredClone(record));
       },
+      readSecret: async (path) => saved.get(path),
     },
     txLogDir: "",
     allowPartialAllowance: false,

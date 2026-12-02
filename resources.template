@@ -22,7 +22,7 @@ Conditions:
 Resources:
   ConfigBucket:
     Type: AWS::S3::Bucket
-    Description: 'A bucket holding configuration for the v3 revenue pipeline' 
+    Description: 'A bucket holding configuration for the v3 revenue pipeline'
     Properties:
       BucketName: !Sub '${Env}-${S3Prefix}-${AWS::AccountId}-${AWS::Region}'
       PublicAccessBlockConfiguration:
@@ -56,6 +56,28 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3:::${ConfigBucket}/*'
                   - !Sub 'arn:aws:s3:::${ConfigBucket}'
+        - PolicyName: ReadSigningKeys
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref TreasurySigningKey
+                  - !Ref V3RevenuePipelineWalletSigningKey
+
+  TreasurySigningKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: sundae-v3-revenue-pipeline/treasury-signing-key
+      Description: The sundae v3 treasury signing key, required to withdraw pool rewards
+
+  V3RevenuePipelineWalletSigningKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-wallet-signing-key
+      Description: A unique wallet signing key for v3 revenue pipeline transactions
 
   BunRuntimeLayer:
     Type: AWS::Lambda::LayerVersion
@@ -68,7 +90,7 @@ Resources:
       CompatibleRuntimes:
         - provided.al2023
       CompatibleArchitectures:
-        - arm64 
+        - arm64
 
   ServerFunction:
     Type: AWS::Lambda::Function
@@ -85,11 +107,12 @@ Resources:
       Environment:
         Variables:
           ENV: !Ref Env
+          CONFIG_BUCKET: !Ref ConfigBucket
       Tags:
         - Key: 'Version'
           Value: !Ref Version
       Timeout: 1800
       TracingConfig:
         Mode: Active
-      Layers: 
+      Layers:
         - !Ref BunRuntimeLayer

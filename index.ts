@@ -86,6 +86,9 @@ export interface RunStore {
   write(path: string, content: string): Promise<void>,
   readJSON(path: string): Promise<any | undefined>,
   writeJSON(path: string, record: any): Promise<void>,
+  // secretName may be a file path or an AWS secret identifier depending on
+  // implementation
+  readSecret(secretName: string): Promise<string | undefined>,
 }
 
 export function fileRunStore(): RunStore {
@@ -94,6 +97,7 @@ export function fileRunStore(): RunStore {
     write: async (path, content) => fs.writeFileSync(path, content),
     readJSON: async (path) => fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : undefined,
     writeJSON: async (path, record) => fs.writeFileSync(path, JSON.stringify(record, null, 2) + "\n"),
+    readSecret: async (path) => fs.existsSync(path) ? fs.readFileSync(path, "utf8") : undefined,
   };
 }
 
@@ -2637,7 +2641,10 @@ type SigningKey =
 
 // Accepts both normal (5820) and BIP32 extended (5880, e.g. derived from a mnemonic) cardano-cli signing keys
 async function readSigningKeyFile(store: RunStore, filepath: string): SigningKey {
-  let contents = await store.read(filepath);
+  let contents = await store.readSecret(filepath);
+  if (contents === undefined) {
+    throw new Error(`readSigningKeyFile: signing key not found: ${filepath}`);
+  }
   let json = JSON.parse(contents) as { cborHex: string };
   let skeyCbor = json.cborHex;
   if (skeyCbor.startsWith("5820") && skeyCbor.length == 4 + 64) {
