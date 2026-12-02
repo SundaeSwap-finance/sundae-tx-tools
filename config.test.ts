@@ -6,7 +6,7 @@ import { applyConfig, readConfig } from "./config.ts";
 import { sundaeAssetId, fileRunStore } from "./index.ts";
 
 const STORE = fileRunStore();
-const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), "config");
 const mainnet = await readConfig(STORE, path.join(ROOT, "mainnet.config.json"));
 const preview = await readConfig(STORE, path.join(ROOT, "preview.config.json"));
 
