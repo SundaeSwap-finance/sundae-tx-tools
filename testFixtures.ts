@@ -42,8 +42,8 @@ import { fromHex } from "./util.ts";
 import { EContractVersion } from "@sundaeswap/core";
 import type { IPoolData as PoolData } from "@sundaeswap/core";
 
-export const blueprint: Blueprint = decodeBlueprint(fs.readFileSync(new URL("./preview.blueprint.json", import.meta.url), "utf8"));
-export const stableBlueprint: Blueprint = decodeBlueprint(fs.readFileSync(new URL("./plutus-stable-preview.json", import.meta.url), "utf8"));
+export const blueprint: Blueprint = decodeBlueprint(fs.readFileSync(new URL("./config/preview.blueprint.json", import.meta.url), "utf8"));
+export const stableBlueprint: Blueprint = decodeBlueprint(fs.readFileSync(new URL("./config/plutus-stable-preview.json", import.meta.url), "utf8"));
 
 // Fees that a simulated scoop adds to the pool
 export const SCOOP_FEE = 2_000_000n;
@@ -422,8 +422,8 @@ function orderScriptHash(blueprintFile: string): string {
   let order = json.validators.find((v: any) => v.title.endsWith("order.spend"));
   return order.hash;
 }
-export const V3_ORDER_HASH = orderScriptHash("./preview.blueprint.json");
-export const STABLE_ORDER_HASH = orderScriptHash("./plutus-stable-preview.json");
+export const V3_ORDER_HASH = orderScriptHash("./config/preview.blueprint.json");
+export const STABLE_ORDER_HASH = orderScriptHash("./config/plutus-stable-preview.json");
 
 // Asset ids in the SDK's dotted form, with "ada.lovelace" for ada
 export function sdkAssetId(asset: string): string {
