@@ -23,7 +23,7 @@ git -C "${TARGET}/bun" sparse-checkout set packages/bun-lambda
 
 echo "building lambda"
 cd "${ROOT}"
-bun build ./lambda.ts --outfile "${TARGET}/dist/lambda.js" --target bun
+bun build ./lambda.ts --outdir "${TARGET}/dist" --target bun
 (cd "${TARGET}/dist" && zip -qr "${TARGET}/server.zip" .)
 
 # resources.template reads both objects as <prefix>/<version>/server.zip.
