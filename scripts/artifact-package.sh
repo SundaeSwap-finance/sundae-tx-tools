@@ -23,7 +23,18 @@ git -C "${TARGET}/bun" sparse-checkout set packages/bun-lambda
 
 echo "building lambda"
 cd "${ROOT}"
-bun build ./lambda.ts --outdir "${TARGET}/dist" --target bun
+# Ship the TypeScript sources and a production node_modules instead of a
+# `bun build` bundle: the bundler breaks @blaze-cardano/uplc's wasm-bindgen
+# glue (it is CommonJS that references module.exports and reads its .wasm
+# from __dirname), so the bundled lambda fails at init. The Bun runtime layer
+# imports "${LAMBDA_TASK_ROOT}/lambda", which resolves to lambda.ts.
+mkdir -p "${TARGET}/dist"
+for f in *.ts; do
+  case "$f" in *.test.ts|testFixtures.ts|testSetup.ts) continue ;; esac
+  cp "$f" "${TARGET}/dist/"
+done
+cp package.json bun.lock tsconfig.json "${TARGET}/dist/"
+(cd "${TARGET}/dist" && bun install --production --frozen-lockfile)
 (cd "${TARGET}/dist" && zip -qr "${TARGET}/server.zip" .)
 
 # resources.template reads both objects as <prefix>/<version>/server.zip.
