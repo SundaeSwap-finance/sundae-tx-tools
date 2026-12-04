@@ -55,6 +55,7 @@ import {
   readReferences,
   readSettingsDatum,
   setupBlaze,
+  setupBlazeWithStore,
   stableWithdrawalTokens,
   withdrawGenericStake,
   withdrawPoolStakeRewards,
@@ -140,7 +141,12 @@ export interface PipelineContext {
   txLogDir: string,
   // Run even though the treasury allowance isn't 1/1 (for test runs)
   allowPartialAllowance: boolean,
+  // Where the run record is kept in the store
+  runFilePath: string,
 }
+
+// Makes the function that approves each transaction before it's submitted
+export type Approver = (forceSubmit: boolean) => Promise<(tx: Core.Transaction) => Promise<boolean>>;
 
 // Runs a step unless the record already has its result, and saves the result
 // as soon as it's done
@@ -164,7 +170,7 @@ async function step<K extends keyof RunRecord>(ctx: PipelineContext, record: Run
   console.log(`${name}...`);
   let result = await run();
   record[name] = result;
-  await ctx.store.write(ctx.runFilePath, record);
+  await ctx.store.writeJSON(ctx.runFilePath, record);
   return result;
 }
 
@@ -179,7 +185,7 @@ function stepJournal(ctx: PipelineContext, record: RunRecord, name: keyof RunRec
     get: (key) => record.journal?.[`${name}/${key}`],
     put: async (key, entry) => {
       record.journal = { ...record.journal, [`${name}/${key}`]: entry };
-      await ctx.store.write(ctx.runFilePath, record);
+      await ctx.store.writeJSON(ctx.runFilePath, record);
     },
   };
 }
@@ -301,7 +307,7 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
     throw new Error(`The generic stake withdrawal ${record.genericStakeWithdrawal.txId} landed; run stage 2`);
   }
   record.genericStakeWithdrawal = await buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress);
-  await ctx.store.write(ctx.runFilePath, record);
+  await ctx.store.writeJSON(ctx.runFilePath, record);
   return Core.Transaction.fromCbor(Core.TxCBOR(record.genericStakeWithdrawal.tx));
 }
 
@@ -429,17 +435,23 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     }
     return value;
   };
-  let blueprint = await store.read(p.blueprint);
   // Config values, as applyConfig gave them to the command line flags
   let configured = (flag: string) => required(argv[flag], flag);
-  let protocol = (p: typeof config.v3, name: string): ProtocolContext => {
+  let protocol = async (p: typeof config.v3, name: string): Promise<ProtocolContext> => {
     if (!p?.poolAddress || !p.references || !p.blueprint) {
       throw new Error(`The pipeline needs ${name}.poolAddress, ${name}.references and ${name}.blueprint in the config`);
     }
-    return { poolAddresses: [p.poolAddress].flat(), references: readReferences(p.references), blueprint: decodeBlueprint(blueprint), skipPools: p.skipPools ?? [] };
+    let blueprint = await store.read(p.blueprint);
+    if (blueprint === undefined) {
+      throw new Error(`The ${name} blueprint ${p.blueprint} wasn't found`);
+    }
+    return { poolAddresses: [p.poolAddress].flat(), references: await readReferences(store, p.references), blueprint: decodeBlueprint(blueprint), skipPools: p.skipPools ?? [] };
   };
   let approve = await approver(!!argv.forceSubmit);
   let scooperAddressesJson = await store.read(configured("scooperAddresses"));
+  if (scooperAddressesJson === undefined) {
+    throw new Error(`The scooper addresses file ${argv.scooperAddresses} wasn't found`);
+  }
   let preferredPools = await store.readJSON(configured("preferredPoolsFile"));
   let delegatedScoopers = await store.readJSON(configured("delegatedScoopersFile"));
   return {
@@ -450,8 +462,8 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     walletAddress: address(configured("walletAddress")),
     signers: configured("signers"),
     sundaeAssetId: configured("sundaeAssetId"),
-    v3: protocol(config.v3, "v3"),
-    stable: protocol(config.stable, "stable"),
+    v3: await protocol(config.v3, "v3"),
+    stable: await protocol(config.stable, "stable"),
     genericStakeAddress: config.genericStakeAddress as Core.RewardAccount | undefined,
     poolStakeAddress: required(config.poolStakeAddress, "poolStakeAddress") as Core.RewardAccount,
     preferredPools,
@@ -479,10 +491,11 @@ if (import.meta.main) {
   if (!argv.config) {
     throw new Error("Expected --config");
   }
-  let config = readConfig(argv.config);
+  let store = fileRunStore();
+  let config = await readConfig(store, argv.config);
   argv = applyConfig(argv, config);
   let month = argv.month ?? displayPreviousMonth(new Date());
-  let ctx = await cliContext(argv, config, fileRunStore, argv.runFile ?? `run-${month}.json`, cliApprover);
+  let ctx = await cliContext(argv, config, store,argv.runFile ?? `run-${month}.json`, cliApprover);
   if (argv.rebuildGenericStake) {
     let tx = await rebuildGenericStakeWithdrawal(ctx);
     console.log(`Rebuilt the generic stake withdrawal for the co-signer: ${tx.toCbor()}`);

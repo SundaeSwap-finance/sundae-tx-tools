@@ -2640,7 +2640,7 @@ type SigningKey =
   | { kind: "extended", key: Core.Ed25519PrivateKey };
 
 // Accepts both normal (5820) and BIP32 extended (5880, e.g. derived from a mnemonic) cardano-cli signing keys
-async function readSigningKeyFile(store: RunStore, filepath: string): SigningKey {
+async function readSigningKeyFile(store: RunStore, filepath: string): Promise<SigningKey> {
   let contents = await store.readSecret(filepath);
   if (contents === undefined) {
     throw new Error(`readSigningKeyFile: signing key not found: ${filepath}`);
@@ -2831,9 +2831,13 @@ interface AutoWithdrawOptions {
 
 // A references file is a JSON list of { txHash, index } pointing at the utxos
 // that hold the reference scripts
-export function readReferences(path: string): TransactionInput[] {
+export async function readReferences(store: RunStore, path: string): Promise<TransactionInput[]> {
+  let refs = await store.readJSON(path);
+  if (refs === undefined) {
+    throw new Error(`readReferences: references not found: ${path}`);
+  }
   let referenceRefs = [];
-  for (let utxoRef of JSON.parse(fs.readFileSync(path, "utf8"))) {
+  for (let utxoRef of refs) {
     referenceRefs.push(
       new TransactionInput(
         TransactionId.fromHexBlob(utxoRef.txHash),
@@ -2871,7 +2875,7 @@ export async function makeAutoWithdrawOptions(argv: any, blaze: Blaze<Provider, 
     stableBlueprint: stableBlueprint,
     blaze: blaze,
     provider: provider,
-    references: readReferences(argv.references),
+    references: await readReferences(fileRunStore(), argv.references),
     retry: await cliRetryOptions(argv.submit, argv.forceSubmit),
     signers: argv.signers,
     withheldAddress: Core.addressFromBech32(argv.withheldAddress),

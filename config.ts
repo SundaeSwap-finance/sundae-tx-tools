@@ -47,7 +47,7 @@ const KEYS = [
 ];
 const PROTOCOL_KEYS = ["poolAddress", "references", "blueprint", "skipPools"];
 
-export async function readConfig(store: RunStore, file: string): NetworkConfig {
+export async function readConfig(store: RunStore, file: string): Promise<NetworkConfig> {
   let config = await store.readJSON(file);
   checkKeys(config, KEYS, file);
   for (let protocol of ["v3", "stable"]) {
