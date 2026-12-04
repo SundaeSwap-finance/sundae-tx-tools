@@ -453,7 +453,13 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     throw new Error(`The scooper addresses file ${argv.scooperAddresses} wasn't found`);
   }
   let preferredPools = await store.readJSON(configured("preferredPoolsFile"));
+  if (preferredPools === undefined) {
+    throw new Error(`The preferred pools file ${argv.preferredPoolsFile} wasn't found`);
+  }
   let delegatedScoopers = await store.readJSON(configured("delegatedScoopersFile"));
+  if (delegatedScoopers === undefined) {
+    throw new Error(`The delegated scoopers file ${argv.delegatedScoopersFile} wasn't found`);
+  }
   return {
     network: config.network,
     blaze,
