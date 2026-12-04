@@ -66,6 +66,15 @@ Resources:
                 Resource:
                   - !Ref TreasurySigningKey
                   - !Ref V3RevenuePipelineWalletSigningKey
+        - PolicyName: ReadBlockfrostKey
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref V3RevenuePipelineBlockfrostKey
 
   TreasurySigningKey:
     Type: AWS::SecretsManager::Secret
@@ -78,6 +87,12 @@ Resources:
     Properties:
       Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-wallet-signing-key
       Description: A unique wallet signing key for v3 revenue pipeline transactions
+
+  V3RevenuePipelineBlockfrostKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-blockfrost-key
+      Description: A Blockfrost key for the pipeline
 
   BunRuntimeLayer:
     Type: AWS::Lambda::LayerVersion

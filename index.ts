@@ -119,11 +119,15 @@ function valueIsZero(v: Value) {
 // take exactly this amount.
 export type RewardBalance = (stakeAddress: Core.RewardAccount) => Promise<bigint>;
 
-export function blockfrostRewardBalance(mainnet: boolean): RewardBalance {
-  const projectId = process.env["BLOCKFROST_PROJECT_ID"];
-  if (!projectId) {
-    throw new Error("Missing blockfrost key");
+export async function blockfrostRewardBalance(store: RunStore, blockfrostKeyFile: string, mainnet: boolean): Promise<RewardBalance> {
+  if (!blockfrostKeyFile) {
+    throw new Error("Missing blockfrost key path");
   }
+  let projectId = await store.readSecret(blockfrostKeyFile);
+  if (projectId === undefined) {
+    throw new Error(`blockfrost key not found: ${blockfrostKeyFile}`);
+  }
+
   let network = mainnet ? "cardano-mainnet" : "cardano-preview";
   return async (stakeAddress) => {
     const response = await fetch(`https://${network}.blockfrost.io/api/v0/accounts/${stakeAddress}`, {
@@ -2754,9 +2758,12 @@ export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wa
 export async function setupBlazeWithStore(store: RunStore, args: any): Promise<{ blaze: Blaze<Provider, Wallet>, provider: Provider }> {
   let isMainnet = args.mainnet || false;
   let skeyFilePath = args.skeyFile;
-  const projectId = process.env["BLOCKFROST_PROJECT_ID"];
-  if (!projectId) {
-    throw new Error("Missing blockfrost key");
+  if (!args.blockfrostKeyFile) {
+    throw new Error("Missing blockfrost key path");
+  }
+  let projectId = await store.readSecret(args.blockfrostKeyFile);
+  if (projectId === undefined) {
+    throw new Error(`blockfrost key not found: ${args.blockfrostKeyFile}`);
   }
 
   let provider: Provider;
@@ -3096,7 +3103,8 @@ async function doBuildReport(argv: any) {
       }
     }
   } else if (argv.stakeAddresses) {
-    let rewardBalance = blockfrostRewardBalance(!!argv.mainnet);
+    let store = fileRunStore();
+    let rewardBalance = await blockfrostRewardBalance(store, argv.blockfrostKeyFile, !!argv.mainnet);
     for (let stakeAddress of String(argv.stakeAddresses).split(",")) {
       let amount = await rewardBalance(stakeAddress as Core.RewardAccount);
       if (amount == 0n) {
@@ -3350,12 +3358,13 @@ export async function withdrawPoolStakeRewards(options: WithdrawPoolStakeRewards
 }
 
 // --withdrawnAmount, or else the current balance from Blockfrost
-function cliRewardBalance(argv: any): RewardBalance {
+async function cliRewardBalance(argv: any): Promise<RewardBalance> {
   if (argv.withdrawnAmount !== undefined) {
     let amount = BigInt(argv.withdrawnAmount);
     return async () => amount;
   }
-  return blockfrostRewardBalance(!!argv.mainnet);
+  let store = fileRunStore();
+  return await blockfrostRewardBalance(store, argv.blockfrostKeyFile, !!argv.mainnet);
 }
 
 // Writes { stakeAddress: lovelace withheld } for --buildReport's
@@ -3378,7 +3387,7 @@ async function doWithdrawGenericStake(argv: any) {
     provider,
     walletAddress: Core.addressFromBech32(argv.walletAddress),
     stakeAddress: argv.stakeAddress,
-    rewardBalance: cliRewardBalance(argv),
+    rewardBalance: await cliRewardBalance(argv),
     stakeKey,
     retry: await cliRetryOptions(argv.submit, argv.forceSubmit),
     txLogDir: argv.txLogDir,
@@ -3394,7 +3403,7 @@ async function doWithdrawPoolStakeRewards(argv: any) {
     provider,
     walletAddress: Core.addressFromBech32(argv.walletAddress),
     stakeAddress: argv.stakeAddress,
-    rewardBalance: cliRewardBalance(argv),
+    rewardBalance: await cliRewardBalance(argv),
     blueprint: decodeBlueprint(fs.readFileSync(argv.blueprint, "utf8")),
     signers: argv.signers as string,
     withheldAddress: Core.addressFromBech32(argv.withheldAddress),

@@ -472,7 +472,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     tokenHoldersDestination: address(configured("tokenHoldersDestination")),
     yieldFarmingDestination: address(configured("yieldFarmingDestination")),
     change: { count: BigInt(argv.changeCount ?? 20), amount: BigInt(argv.changeAmount ?? 10_000_000) },
-    rewardBalance: blockfrostRewardBalance(!!argv.mainnet),
+    rewardBalance: await blockfrostRewardBalance(store, argv.blockfrostKeyFile, !!argv.mainnet),
     retry: { ...defaultRetryOptions, approve },
     orders: defaultConvertAssetsTiming,
     store,
