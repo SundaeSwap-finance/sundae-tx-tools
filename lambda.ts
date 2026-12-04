@@ -7,6 +7,19 @@ import {
   Transaction,
 } from "@blaze-cardano/core";
 
+// The object's text, or undefined if there's no such key. Every other failure
+// (no access, bad credentials, network) is thrown, naming the object.
+async function readObject(client: S3Client, path: string): Promise<string | undefined> {
+  try {
+    return await client.file(path).text();
+  } catch (e) {
+    if (e instanceof Error && e.name == "S3Error" && (e as Error & { code?: string }).code == "NoSuchKey") {
+      return undefined;
+    }
+    throw new Error(`S3 read of ${path} failed`, { cause: e });
+  }
+}
+
 export function lambdaRunStore(bucket: string): RunStore {
   const client = new S3Client({
     bucket,
@@ -15,14 +28,7 @@ export function lambdaRunStore(bucket: string): RunStore {
   const secretsClient = new SecretsManagerClient({});
   return {
     read: async function(path: string) {
-      const s3file: S3File = client.file(path);
-      try {
-        const text = await s3file.text();
-        return text;
-      } catch (e) {
-        console.log(e instanceof Error ? e.stack : e);
-        return undefined;
-      }
+      return await readObject(client, path);
     },
     write: async function(path: string, content: string) {
       const s3file: S3File = client.file(path);
@@ -31,13 +37,14 @@ export function lambdaRunStore(bucket: string): RunStore {
       });
     },
     readJSON: async function(path: string) {
-      const s3file: S3File = client.file(path);
-      try {
-        const json = await s3file.json();
-        return json;
-      } catch (e) {
-        console.log(e instanceof Error ? e.stack : e);
+      const text = await readObject(client, path);
+      if (text === undefined) {
         return undefined;
+      }
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error(`${path} in the bucket isn't valid JSON`, { cause: e });
       }
     },
     writeJSON: async function(path: string, record: any) {
@@ -128,7 +135,7 @@ export default {
           },
         });
       } catch (e) {
-        console.log(e instanceof Error ? e.stack : e);
+        console.error("Pipeline stage 1 failed:", e);
         return new Response("Pipeline stage 1 failed", {
           status: 500,
           headers: {
@@ -150,7 +157,7 @@ export default {
           },
         });
       } catch (e) {
-        console.log(e instanceof Error ? e.stack : e);
+        console.error("Pipeline stage 2 failed:", e);
         return new Response("Pipeline stage 2 failed", {
           status: 500,
           headers: {
