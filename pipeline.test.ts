@@ -157,6 +157,7 @@ async function makeMonth(): Promise<Month> {
     },
     txLogDir: "",
     allowPartialAllowance: false,
+    skipPoolStakeWithdrawal: false,
     runFilePath: "run.json",
   };
   return { emulator, provider, ctx, scooper, stakeKey, record: () => saved.get("run.json") };
@@ -466,6 +467,29 @@ describe("the monthly revenue run", () => {
     let report = JSON.parse(record.report!);
     expect(BigInt(report.rewards[month.ctx.poolStakeAddress])).toBe(BigInt(record.poolStakeWithdrawal!.withheld));
     expect(BigInt(record.poolStakeWithdrawal!.withheld)).toBeLessThan(POOL_STAKE_REWARDS / 5n);
+  });
+
+  it("leaves the pool stake rewards alone when told to, counting them as zero", async () => {
+    month.ctx.skipPoolStakeWithdrawal = true;
+    await runMonth(month);
+
+    let record = month.record()!;
+    expect(record.payout).toBeDefined();
+    expect(record.poolStakeWithdrawal).toEqual({ withdrawn: "0", withheld: "0" });
+    expect(month.emulator.accounts.get(month.ctx.poolStakeAddress)?.balance).toBe(POOL_STAKE_REWARDS);
+    expect(JSON.parse(record.report!).rewards[month.ctx.poolStakeAddress]).toBe(0);
+  });
+
+  it("won't skip a pool stake withdrawal an earlier run submitted", async () => {
+    // As if the first run stopped after submitting the pool stake withdrawal
+    // but before recording it
+    await runStage1(month.ctx, "2026-10");
+    expect(month.record()!.journal?.["poolStakeWithdrawal/0"]).toBeDefined();
+    delete month.record()!.poolStakeWithdrawal;
+
+    month.ctx.skipPoolStakeWithdrawal = true;
+    await expect(runStage1(month.ctx, "2026-10")).rejects.toThrow(/can't be skipped/);
+    expect(month.record()!.poolStakeWithdrawal).toBeUndefined();
   });
 
   it("won't continue another month's run", async () => {

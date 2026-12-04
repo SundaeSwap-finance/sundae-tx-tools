@@ -80,7 +80,8 @@ export interface RunRecord {
   makeChange?: { txId: string },
   stableWithdrawal?: { withheld: Record<string, string> },
   conversion?: { ada: string },
-  poolStakeWithdrawal?: { txId: string, withdrawn: string, withheld: string },
+  // No txId when the withdrawal was skipped
+  poolStakeWithdrawal?: { txId?: string, withdrawn: string, withheld: string },
   genericStakeWithdrawal?: { txId: string, tx: string, withdrawn: string },
   // Stage 2
   genericStakeConfirmed?: { txId: string },
@@ -141,6 +142,9 @@ export interface PipelineContext {
   txLogDir: string,
   // Run even though the treasury allowance isn't 1/1 (for test runs)
   allowPartialAllowance: boolean,
+  // Leave the pool stake rewards where they are and count them as zero, e.g.
+  // when the stake credential has none because its delegation lapsed
+  skipPoolStakeWithdrawal: boolean,
   // Where the run record is kept in the store
   runFilePath: string,
 }
@@ -258,6 +262,14 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   });
 
   await step(ctx, record, "poolStakeWithdrawal", async () => {
+    if (ctx.skipPoolStakeWithdrawal) {
+      // An earlier run may have submitted one, which may have landed
+      if (record.journal?.["poolStakeWithdrawal/0"]) {
+        throw new Error("An earlier run submitted a pool stake withdrawal, so it can't be skipped; run without skipPoolStakeWithdrawal to finish it");
+      }
+      console.warn(`Warning: skipping the pool stake withdrawal, as skipPoolStakeWithdrawal was given; the report will count no rewards from ${ctx.poolStakeAddress}`);
+      return { withdrawn: "0", withheld: "0" };
+    }
     let { tx, withdrawn, withheld } = await withdrawPoolStakeRewards({
       ...withdrawalOptions,
       stakeAddress: ctx.poolStakeAddress,
@@ -484,6 +496,7 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     store,
     txLogDir: argv.txLogDir,
     allowPartialAllowance: !!argv.allowPartialAllowance,
+    skipPoolStakeWithdrawal: !!argv.skipPoolStakeWithdrawal,
     runFilePath,
   };
 }
