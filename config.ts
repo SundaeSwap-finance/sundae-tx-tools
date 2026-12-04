@@ -43,12 +43,14 @@ export interface NetworkConfig {
   skeyFile?: string,
   adminSkeyFile?: string,
   blockfrostKeyFile?: string,
+  // Run the pipeline even though the treasury allowance isn't 1/1 (for test runs)
+  allowPartialAllowance?: boolean,
 }
 
 const KEYS = [
   "network", "walletAddress", "withheldAddress", "signers", "sundaeAssetId", "v3", "stable",
   "genericStakeAddress", "poolStakeAddress", "preferredPoolsFile", "scooperAddressesFile",
-  "delegatedScoopersFile", "tokenHoldersDestination", "yieldFarmingDestination", "txLogDir", "skeyFile", "adminSkeyFile", "blockfrostKeyFile",
+  "delegatedScoopersFile", "tokenHoldersDestination", "yieldFarmingDestination", "txLogDir", "skeyFile", "adminSkeyFile", "blockfrostKeyFile", "allowPartialAllowance"
 ];
 const PROTOCOL_KEYS = ["poolAddress", "references", "blueprint", "skipPools"];
 
@@ -121,6 +123,7 @@ export function applyConfig(argv: Record<string, any>, config: NetworkConfig): R
     skeyFile: config.skeyFile,
     adminSkeyFile: config.adminSkeyFile,
     blockfrostKeyFile: config.blockfrostKeyFile,
+    allowPartialAllowance: config.allowPartialAllowance,
   };
   // Flags whose meaning depends on the command
   if (argv.autoWithdrawRewards) {
