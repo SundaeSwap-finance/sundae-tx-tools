@@ -66,6 +66,7 @@ Resources:
                 Resource:
                   - !Ref TreasurySigningKey
                   - !Ref V3RevenuePipelineWalletSigningKey
+                  - !Ref GenericStakeSigningKey
         - PolicyName: ReadBlockfrostKey
           PolicyDocument:
             Version: '2012-10-17'
@@ -87,6 +88,12 @@ Resources:
     Properties:
       Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-wallet-signing-key
       Description: A unique wallet signing key for v3 revenue pipeline transactions
+
+  GenericStakeSigningKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: sundae-v3-revenue-pipeline/generic-stake-signing-key
+      Description: The generic stake address's signing key, so the pipeline can sign and submit the generic stake withdrawal itself
 
   V3RevenuePipelineBlockfrostKey:
     Type: AWS::SecretsManager::Secret

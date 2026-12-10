@@ -13,7 +13,7 @@ import {
 import { Blaze, Core, HotSingleWallet } from "@blaze-cardano/sdk";
 import { Emulator } from "@blaze-cardano/emulator";
 import { computePayments, decodeAddressesFromJson, decodeReportFromJson, makeChange, makeRandomPool, makeScriptRef, makeSettings } from "./index.ts";
-import { rebuildGenericStakeWithdrawal, runStage1, runStage2, type PipelineContext, type RunRecord } from "./pipeline.ts";
+import { checkStakeKey, rebuildGenericStakeWithdrawal, runStage1, runStage2, type PipelineContext, type RunRecord } from "./pipeline.ts";
 import { decodePoolDatum, decoder } from "./codec.ts";
 import { fromHex } from "./util.ts";
 import {
@@ -127,6 +127,7 @@ async function makeMonth(): Promise<Month> {
     v3: { poolAddresses: [v3PoolAddress!.toBech32()], references: v3References.map((r) => r.input()), blueprint, skipPools: [] },
     stable: { poolAddresses: [stablePoolAddress(pkh.hex()).toBech32()], references: stableReferences.map((r) => r.input()), blueprint: stableBlueprint, skipPools: [] },
     genericStakeAddress,
+    stakeKey: undefined,
     poolStakeAddress,
     preferredPools: { [STABLE_TOKEN]: { pool: stablePool.ident }, [SUNDAE]: { pool: sundaePool.ident } },
     scooperAddressesJson: JSON.stringify({
@@ -408,6 +409,43 @@ describe("the monthly revenue run", () => {
   it("won't rebuild a generic stake withdrawal that landed", async () => {
     await coSign(month, await runStage1(month.ctx, "2026-10"));
     await expect(rebuildGenericStakeWithdrawal(month.ctx)).rejects.toThrow(/landed/);
+  });
+
+  it("signs and submits the generic stake withdrawal itself when it has the stake key", async () => {
+    month.ctx.stakeKey = month.stakeKey;
+    // Nothing is left for the co-signer
+    expect(await runStage1(month.ctx, "2026-10")).toBeUndefined();
+    let generic = month.record()!.genericStakeWithdrawal!;
+    expect(generic.submitted).toBe(true);
+    expect(month.emulator.accounts.get(month.ctx.genericStakeAddress!)?.balance).toBe(0n);
+    expect(month.provider.submissions.some((tx) => tx.getId() == generic.txId)).toBe(true);
+
+    await runStage2(month.ctx, () => CSV);
+    let record = month.record()!;
+    expect(record.genericStakeConfirmed).toEqual({ txId: generic.txId });
+    expect(JSON.parse(record.report!).rewards[month.ctx.genericStakeAddress!]).toBe(Number(GENERIC_REWARDS));
+    await expect(rebuildGenericStakeWithdrawal(month.ctx)).rejects.toThrow(/already confirmed/);
+  });
+
+  it("finishes a generic stake withdrawal it submitted rather than starting another", async () => {
+    month.ctx.stakeKey = month.stakeKey;
+    await runStage1(month.ctx, "2026-10");
+    let txId = month.record()!.genericStakeWithdrawal!.txId;
+    let submitted = month.provider.submissions.length;
+    // As if the run stopped after submitting the withdrawal but before
+    // recording it; the balance is gone, so a fresh withdrawal would fail
+    delete month.record()!.genericStakeWithdrawal;
+
+    expect(await runStage1(month.ctx, "2026-10")).toBeUndefined();
+    expect(month.provider.submissions.length).toBe(submitted);
+    expect(month.record()!.genericStakeWithdrawal).toMatchObject({ txId, withdrawn: GENERIC_REWARDS.toString(), submitted: true });
+  });
+
+  it("won't take a stake key that isn't the generic stake address's", async () => {
+    await checkStakeKey(month.stakeKey, month.ctx.genericStakeAddress);
+    let other = Core.Ed25519PrivateKey.fromNormalBytes(crypto.randomBytes(32));
+    await expect(checkStakeKey(other, month.ctx.genericStakeAddress)).rejects.toThrow(/isn't the key of/);
+    await expect(checkStakeKey(month.stakeKey, undefined)).rejects.toThrow(/no genericStakeAddress/);
   });
 
   it("won't start stage 2 before stage 1 is finished", async () => {
