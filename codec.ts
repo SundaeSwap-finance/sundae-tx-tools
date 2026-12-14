@@ -225,6 +225,34 @@ export interface MultisigAnyOf {
   scripts: Multisig[],
 }
 
+// A multisig given as JSON in the shape of the types above, with hex strings
+// for hashes and numbers for integers, e.g.
+// { "tag": "AnyOf", "scripts": [{ "tag": "Signature", "keyHash": "55bf..." }] }
+export function multisigFromJson(json: any): Multisig {
+  let hash = (hex: any, len: number, what: string) => {
+    if (typeof hex != "string" || !/^[0-9a-fA-F]*$/.test(hex) || hex.length != len * 2) {
+      throw new Error(`multisigFromJson: ${what} must be ${len} bytes of hex, not ${JSON.stringify(hex)}`);
+    }
+    return Buffer.from(hex, "hex");
+  };
+  let scripts = (list: any) => {
+    if (!Array.isArray(list)) {
+      throw new Error(`multisigFromJson: ${json.tag} needs a list of scripts`);
+    }
+    return list.map(multisigFromJson);
+  };
+  switch (json?.tag) {
+    case "Signature": return { tag: "Signature", keyHash: hash(json.keyHash, 28, "keyHash") };
+    case "Script": return { tag: "Script", scriptHash: hash(json.scriptHash, 28, "scriptHash") };
+    case "AllOf": return { tag: "AllOf", scripts: scripts(json.scripts) };
+    case "AnyOf": return { tag: "AnyOf", scripts: scripts(json.scripts) };
+    case "AtLeast": return { tag: "AtLeast", required: BigInt(json.required), scripts: scripts(json.scripts) };
+    case "Before": return { tag: "Before", time: BigInt(json.time) };
+    case "After": return { tag: "After", time: BigInt(json.time) };
+    default: throw new Error(`multisigFromJson: unknown tag ${JSON.stringify(json?.tag)}`);
+  }
+}
+
 function decodeMultisig(d: Decoder): Multisig {
   let t = decodeTag(d);
   if (t == 121n) {
@@ -234,6 +262,27 @@ function decodeMultisig(d: Decoder): Multisig {
     return {
       tag: "Signature",
       keyHash,
+    };
+  } else if (t == 122n || t == 123n) {
+    decodeBeginIndefiniteArray(d);
+    decodeBeginIndefiniteArray(d);
+    let scripts = [];
+    while (d.peek() != 0xffn) {
+      scripts.push(decodeMultisig(d));
+    }
+    decodeBreak(d);
+    decodeBreak(d);
+    return {
+      tag: t == 122n ? "AllOf" : "AnyOf",
+      scripts,
+    };
+  } else if (t == 125n || t == 126n) {
+    decodeBeginIndefiniteArray(d);
+    let time = decodeInteger(d);
+    decodeBreak(d);
+    return {
+      tag: t == 125n ? "Before" : "After",
+      time,
     };
   } else if (t == 124n) {
     decodeBeginIndefiniteArray(d);
@@ -817,19 +866,15 @@ function encodeMultisig(e: Encoder, multisig: Multisig) {
     encodeBeginArrayIndefinite(e);
     encodeByteArray(e, multisig.keyHash);
     encodeBreak(e);
-  } else if (multisig.tag == "AllOf") {
-    encodeTag8(e, 122n);
+  } else if (multisig.tag == "AllOf" || multisig.tag == "AnyOf") {
+    // One field, the list of scripts
+    encodeTag8(e, multisig.tag == "AllOf" ? 122n : 123n);
+    encodeBeginArrayIndefinite(e);
     encodeBeginArrayIndefinite(e);
     for (let script of multisig.scripts) {
       encodeMultisig(e, script);
     }
     encodeBreak(e);
-  } else if (multisig.tag == "AnyOf") {
-    encodeTag8(e, 123n);
-    encodeBeginArrayIndefinite(e);
-    for (let script of multisig.scripts) {
-      encodeMultisig(e, script);
-    }
     encodeBreak(e);
   } else if (multisig.tag == "AtLeast") {
     encodeTag8(e, 124n);

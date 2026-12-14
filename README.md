@@ -80,6 +80,25 @@ these steps:
 3. Use --makeRedeemer to combine the signatures and the update object. The
    script will verify that all signatures are correct.
 
+To change the treasury admin in the settings datum (the settings admin must
+sign; on mainnet that is 3 of its 5 keys):
+
+```
+bun run index.ts \
+  --updateSettingsDatum \
+  --mainnet \
+  --blueprint config/mainnet.blueprint.json \
+  --address <address with a pure-ada utxo of at least 20 ada> \
+  --walletAddress <same address> \
+  --settingsAdminPkhHex <keyhash1>,<keyhash2>,<keyhash3> \
+  --treasuryAdmin '{ "tag": "AnyOf", "scripts": [{ "tag": "Signature", "keyHash": "<old>" }, { "tag": "Signature", "keyHash": "<new>" }] }'
+```
+
+`--treasuryAdmin` takes a multisig as JSON, in the shape of `Multisig` in
+`codec.ts`. Without `--submit`, the command prints the old and new datums and
+the unsigned transaction. The settings admins named in `--settingsAdminPkhHex`
+and the owner of `--address` must sign it.
+
 To withdraw protocol fees:
 
 ```
