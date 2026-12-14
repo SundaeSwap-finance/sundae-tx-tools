@@ -38,17 +38,33 @@ export interface NetworkConfig {
   tokenHoldersDestination?: string,
   yieldFarmingDestination?: string,
   txLogDir?: string,
+  // Signing keys and the Blockfrost key, read with the store's readSecret: file
+  // paths for the CLI, secret names in the lambda, so never resolved
+  skeyFile?: string,
+  adminSkeyFile?: string,
+  blockfrostKeyFile?: string,
+  // Run the pipeline even though the treasury allowance isn't 1/1 (for test runs)
+  allowPartialAllowance?: boolean,
+  // Skip the pool stake withdrawal, counting its rewards as zero
+  skipPoolStakeWithdrawal?: boolean,
 }
 
 const KEYS = [
   "network", "walletAddress", "withheldAddress", "signers", "sundaeAssetId", "v3", "stable",
   "genericStakeAddress", "poolStakeAddress", "preferredPoolsFile", "scooperAddressesFile",
-  "delegatedScoopersFile", "tokenHoldersDestination", "yieldFarmingDestination", "txLogDir",
+  "delegatedScoopersFile", "tokenHoldersDestination", "yieldFarmingDestination", "txLogDir", "skeyFile", "adminSkeyFile", "blockfrostKeyFile", "allowPartialAllowance",
+  "skipPoolStakeWithdrawal",
 ];
 const PROTOCOL_KEYS = ["poolAddress", "references", "blueprint", "skipPools"];
 
-export async function readConfig(store: RunStore, file: string): NetworkConfig {
+export async function readConfig(store: RunStore, file: string): Promise<NetworkConfig> {
   let config = await store.readJSON(file);
+  if (config === undefined) {
+    throw new Error(`${file}: config not found`);
+  }
+  if (typeof config != "object" || config === null || Array.isArray(config)) {
+    throw new Error(`${file}: config must be a JSON object`);
+  }
   checkKeys(config, KEYS, file);
   for (let protocol of ["v3", "stable"]) {
     if (config[protocol]) {
@@ -60,7 +76,9 @@ export async function readConfig(store: RunStore, file: string): NetworkConfig {
   }
   // Resolve paths against the config file's directory
   let dir = path.dirname(file);
-  let resolve = (p: string | undefined) => p === undefined ? undefined : path.resolve(dir, p);
+  // Joined rather than resolved, so that relative paths stay relative: in the
+  // lambda they're keys in the bucket, not paths on its disk
+  let resolve = (p: string | undefined) => p === undefined || path.isAbsolute(p) ? p : path.join(dir, p);
   let resolveProtocol = (protocol: SundaeProtocolConfig | undefined) =>
     protocol && { ...protocol, references: resolve(protocol.references), blueprint: resolve(protocol.blueprint) };
   return {
@@ -105,6 +123,11 @@ export function applyConfig(argv: Record<string, any>, config: NetworkConfig): R
     tokenHoldersDestination: config.tokenHoldersDestination,
     yieldFarmingDestination: config.yieldFarmingDestination,
     txLogDir: config.txLogDir,
+    skeyFile: config.skeyFile,
+    adminSkeyFile: config.adminSkeyFile,
+    blockfrostKeyFile: config.blockfrostKeyFile,
+    allowPartialAllowance: config.allowPartialAllowance,
+    skipPoolStakeWithdrawal: config.skipPoolStakeWithdrawal,
   };
   // Flags whose meaning depends on the command
   if (argv.autoWithdrawRewards) {

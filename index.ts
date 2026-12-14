@@ -87,6 +87,9 @@ export interface RunStore {
   write(path: string, content: string): Promise<void>,
   readJSON(path: string): Promise<any | undefined>,
   writeJSON(path: string, record: any): Promise<void>,
+  // secretName may be a file path or an AWS secret identifier depending on
+  // implementation
+  readSecret(secretName: string): Promise<string | undefined>,
 }
 
 export function fileRunStore(): RunStore {
@@ -95,6 +98,7 @@ export function fileRunStore(): RunStore {
     write: async (path, content) => fs.writeFileSync(path, content),
     readJSON: async (path) => fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : undefined,
     writeJSON: async (path, record) => fs.writeFileSync(path, JSON.stringify(record, null, 2) + "\n"),
+    readSecret: async (path) => fs.existsSync(path) ? fs.readFileSync(path, "utf8") : undefined,
   };
 }
 
@@ -116,11 +120,15 @@ function valueIsZero(v: Value) {
 // take exactly this amount.
 export type RewardBalance = (stakeAddress: Core.RewardAccount) => Promise<bigint>;
 
-export function blockfrostRewardBalance(mainnet: boolean): RewardBalance {
-  const projectId = process.env["BLOCKFROST_PROJECT_ID"];
-  if (!projectId) {
-    throw new Error("Missing blockfrost key");
+export async function blockfrostRewardBalance(store: RunStore, blockfrostKeyFile: string, mainnet: boolean): Promise<RewardBalance> {
+  if (!blockfrostKeyFile) {
+    throw new Error("Missing blockfrost key path");
   }
+  let projectId = await store.readSecret(blockfrostKeyFile);
+  if (projectId === undefined) {
+    throw new Error(`blockfrost key not found: ${blockfrostKeyFile}`);
+  }
+
   let network = mainnet ? "cardano-mainnet" : "cardano-preview";
   return async (stakeAddress) => {
     const response = await fetch(`https://${network}.blockfrost.io/api/v0/accounts/${stakeAddress}`, {
@@ -2641,8 +2649,11 @@ type SigningKey =
   | { kind: "extended", key: Core.Ed25519PrivateKey };
 
 // Accepts both normal (5820) and BIP32 extended (5880, e.g. derived from a mnemonic) cardano-cli signing keys
-async function readSigningKeyFile(store: RunStore, filepath: string): SigningKey {
-  let contents = await store.read(filepath);
+async function readSigningKeyFile(store: RunStore, filepath: string): Promise<SigningKey> {
+  let contents = await store.readSecret(filepath);
+  if (contents === undefined) {
+    throw new Error(`readSigningKeyFile: signing key not found: ${filepath}`);
+  }
   let json = JSON.parse(contents) as { cborHex: string };
   let skeyCbor = json.cborHex;
   if (skeyCbor.startsWith("5820") && skeyCbor.length == 4 + 64) {
@@ -2752,9 +2763,12 @@ export async function setupBlaze(args: any): Promise<{ blaze: Blaze<Provider, Wa
 export async function setupBlazeWithStore(store: RunStore, args: any): Promise<{ blaze: Blaze<Provider, Wallet>, provider: Provider }> {
   let isMainnet = args.mainnet || false;
   let skeyFilePath = args.skeyFile;
-  const projectId = process.env["BLOCKFROST_PROJECT_ID"];
-  if (!projectId) {
-    throw new Error("Missing blockfrost key");
+  if (!args.blockfrostKeyFile) {
+    throw new Error("Missing blockfrost key path");
+  }
+  let projectId = await store.readSecret(args.blockfrostKeyFile);
+  if (projectId === undefined) {
+    throw new Error(`blockfrost key not found: ${args.blockfrostKeyFile}`);
   }
 
   let provider: Provider;
@@ -2829,9 +2843,13 @@ interface AutoWithdrawOptions {
 
 // A references file is a JSON list of { txHash, index } pointing at the utxos
 // that hold the reference scripts
-export function readReferences(path: string): TransactionInput[] {
+export async function readReferences(store: RunStore, path: string): Promise<TransactionInput[]> {
+  let refs = await store.readJSON(path);
+  if (refs === undefined) {
+    throw new Error(`readReferences: references not found: ${path}`);
+  }
   let referenceRefs = [];
-  for (let utxoRef of JSON.parse(fs.readFileSync(path, "utf8"))) {
+  for (let utxoRef of refs) {
     referenceRefs.push(
       new TransactionInput(
         TransactionId.fromHexBlob(utxoRef.txHash),
@@ -2869,7 +2887,7 @@ export async function makeAutoWithdrawOptions(argv: any, blaze: Blaze<Provider, 
     stableBlueprint: stableBlueprint,
     blaze: blaze,
     provider: provider,
-    references: readReferences(argv.references),
+    references: await readReferences(fileRunStore(), argv.references),
     retry: await cliRetryOptions(argv.submit, argv.forceSubmit),
     signers: argv.signers,
     withheldAddress: Core.addressFromBech32(argv.withheldAddress),
@@ -3090,7 +3108,8 @@ async function doBuildReport(argv: any) {
       }
     }
   } else if (argv.stakeAddresses) {
-    let rewardBalance = blockfrostRewardBalance(!!argv.mainnet);
+    let store = fileRunStore();
+    let rewardBalance = await blockfrostRewardBalance(store, argv.blockfrostKeyFile, !!argv.mainnet);
     for (let stakeAddress of String(argv.stakeAddresses).split(",")) {
       let amount = await rewardBalance(stakeAddress as Core.RewardAccount);
       if (amount == 0n) {
@@ -3344,12 +3363,13 @@ export async function withdrawPoolStakeRewards(options: WithdrawPoolStakeRewards
 }
 
 // --withdrawnAmount, or else the current balance from Blockfrost
-function cliRewardBalance(argv: any): RewardBalance {
+async function cliRewardBalance(argv: any): Promise<RewardBalance> {
   if (argv.withdrawnAmount !== undefined) {
     let amount = BigInt(argv.withdrawnAmount);
     return async () => amount;
   }
-  return blockfrostRewardBalance(!!argv.mainnet);
+  let store = fileRunStore();
+  return await blockfrostRewardBalance(store, argv.blockfrostKeyFile, !!argv.mainnet);
 }
 
 // Writes { stakeAddress: lovelace withheld } for --buildReport's
@@ -3372,7 +3392,7 @@ async function doWithdrawGenericStake(argv: any) {
     provider,
     walletAddress: Core.addressFromBech32(argv.walletAddress),
     stakeAddress: argv.stakeAddress,
-    rewardBalance: cliRewardBalance(argv),
+    rewardBalance: await cliRewardBalance(argv),
     stakeKey,
     retry: await cliRetryOptions(argv.submit, argv.forceSubmit),
     txLogDir: argv.txLogDir,
@@ -3388,7 +3408,7 @@ async function doWithdrawPoolStakeRewards(argv: any) {
     provider,
     walletAddress: Core.addressFromBech32(argv.walletAddress),
     stakeAddress: argv.stakeAddress,
-    rewardBalance: cliRewardBalance(argv),
+    rewardBalance: await cliRewardBalance(argv),
     blueprint: decodeBlueprint(fs.readFileSync(argv.blueprint, "utf8")),
     signers: argv.signers as string,
     withheldAddress: Core.addressFromBech32(argv.withheldAddress),

@@ -11,6 +11,7 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1184.0",
     "@blaze-cardano/core": "0.8.0",
     "@blaze-cardano/emulator": "0.4.5",
     "@blaze-cardano/sdk": "0.2.48",

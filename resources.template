@@ -22,7 +22,7 @@ Conditions:
 Resources:
   ConfigBucket:
     Type: AWS::S3::Bucket
-    Description: 'A bucket holding configuration for the v3 revenue pipeline' 
+    Description: 'A bucket holding configuration for the v3 revenue pipeline'
     Properties:
       BucketName: !Sub '${Env}-${S3Prefix}-${AWS::AccountId}-${AWS::Region}'
       PublicAccessBlockConfiguration:
@@ -42,6 +42,27 @@ Resources:
       Name: !Sub '${Env}-${S3Prefix}'
       Description: 'v3 revenue pipeline keys: {"skeyCborHex": "<cardano-cli signing key cborHex>", "blockfrostProjectId": "..."}'
       SecretString: '{"skeyCborHex": "", "blockfrostProjectId": ""}'
+  TreasurySigningKey:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: sundae-v3-revenue-pipeline/treasury-signing-key
+      Description: The sundae v3 treasury signing key, required to withdraw pool rewards
+  V3RevenuePipelineWalletSigningKey:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-wallet-signing-key
+      Description: A unique wallet signing key for v3 revenue pipeline transactions
+  V3RevenuePipelineBlockfrostKey:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-blockfrost-key
+      Description: A Blockfrost key for the pipeline
   LambdaRole:
     Type: AWS::IAM::Role
     Properties:
@@ -73,6 +94,9 @@ Resources:
                   - 'secretsmanager:GetSecretValue'
                 Resource:
                   - !Ref PipelineSecret
+                  - !Ref TreasurySigningKey
+                  - !Ref V3RevenuePipelineWalletSigningKey
+                  - !Ref V3RevenuePipelineBlockfrostKey
 
   BunRuntimeLayer:
     Type: AWS::Lambda::LayerVersion
@@ -85,7 +109,7 @@ Resources:
       CompatibleRuntimes:
         - provided.al2023
       CompatibleArchitectures:
-        - arm64 
+        - arm64
 
   ServerFunction:
     Type: AWS::Lambda::Function
@@ -103,11 +127,12 @@ Resources:
         Variables:
           ENV: !Ref Env
           SECRET_ARN: !Ref PipelineSecret
+          CONFIG_BUCKET: !Ref ConfigBucket
       Tags:
         - Key: 'Version'
           Value: !Ref Version
       Timeout: 1800
       TracingConfig:
         Mode: Active
-      Layers: 
+      Layers:
         - !Ref BunRuntimeLayer

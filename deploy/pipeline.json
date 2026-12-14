@@ -67,6 +67,38 @@
         ]
       },
       {
+        "name": "Preview",
+        "actions": [
+          {
+            "name": "DeployPreviewBackend",
+            "actionTypeId": {
+              "category": "Deploy",
+              "owner": "AWS",
+              "provider": "CloudFormationStackSet",
+              "version": "1"
+            },
+            "runOrder": 1,
+            "configuration": {
+              "AdministrationRoleArn": "arn:aws:iam::113073460856:role/SundaeStackSetAdministratorRole",
+              "Capabilities": "CAPABILITY_NAMED_IAM",
+              "DeploymentTargets": "529991308818",
+              "ExecutionRoleName": "SundaeStackSetExecutionRole",
+              "Parameters": "ParameterKey=Env,ParameterValue=preview\nParameterKey=Version,ParameterValue=#{BuildVariables.VERSION}\nParameterKey=S3Bucket,ParameterValue=codebuild-artifacts-us-east-2-113073460856\nParameterKey=S3Prefix,ParameterValue=sundae-v3-revenue-pipeline\nParameterKey=S3PrefixLayer,ParameterValue=sundae-v3-revenue-pipeline-layer",
+              "Regions": "us-east-2",
+              "StackSetName": "preview-sundae-tx-tools",
+              "TemplatePath": "BuildArtifacts::target/resources.template"
+            },
+            "outputArtifacts": [],
+            "inputArtifacts": [
+              {
+                "name": "BuildArtifacts"
+              }
+            ],
+            "region": "us-east-2"
+          }
+        ]
+      },
+      {
         "name": "Mainnet",
         "actions": [
           {

@@ -67,7 +67,7 @@ const noopEvaluator: Evaluator = async (tx: Transaction, _: TransactionUnspentOu
 
 // ---- Blueprint loading ----
 const blueprintJson = fs.readFileSync(
-  new URL("./preview.blueprint.json", import.meta.url),
+  new URL("./config/preview.blueprint.json", import.meta.url),
   "utf8",
 );
 const blueprint: Blueprint = decodeBlueprint(blueprintJson);
