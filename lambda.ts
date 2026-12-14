@@ -101,7 +101,7 @@ async function runPipelineStage1(ctx: PipelineContext, month: string) {
     await ctx.store.write("withdrawal", tx.toCbor());
     console.log(`Stage 1 done. Once the co-signer has signed and submitted the generic stake withdrawal, run stage 2.`);
   } else {
-    console.log("Stage 1 done. There's no generic stake withdrawal, so run stage 2.");
+    console.log("Stage 1 done. Nothing is waiting on the co-signer, so run stage 2.");
   }
   console.log("Stage 1 done");
 }

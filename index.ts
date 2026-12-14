@@ -26,7 +26,6 @@ import {
   TransactionWitnessSet,
   Value,
   VkeyWitness,
-  signMessage as blazeSignMessage,
 } from "@blaze-cardano/core";
 import { ColdWallet, HotSingleWallet, Core, Blaze, Blockfrost, Provider, Wallet } from "@blaze-cardano/sdk";
 import { TxBuilder } from "@blaze-cardano/tx";
@@ -2648,6 +2647,12 @@ type SigningKey =
   | { kind: "normal", hex: string }
   | { kind: "extended", key: Core.Ed25519PrivateKey };
 
+// A stake signing key, as a cardano-cli signing key (see readSigningKeyFile)
+export async function readStakeKey(store: RunStore, path: string): Promise<Core.Ed25519PrivateKey> {
+  let skey = await readSigningKeyFile(store, path);
+  return skey.kind == "normal" ? Core.Ed25519PrivateKey.fromNormalHex(Ed25519PrivateNormalKeyHex(skey.hex)) : skey.key;
+}
+
 // Accepts both normal (5820) and BIP32 extended (5880, e.g. derived from a mnemonic) cardano-cli signing keys
 async function readSigningKeyFile(store: RunStore, filepath: string): Promise<SigningKey> {
   let contents = await store.readSecret(filepath);
@@ -3228,6 +3233,9 @@ export interface WithdrawGenericStakeOptions {
   // Undefined means a dry run: build the withdrawal without submitting it
   retry: RetryOptions | undefined,
   txLogDir: string,
+  // Where a submitted withdrawal's attempts are kept, so a rerun finishes it
+  // rather than starting another
+  journal?: Journal,
 }
 
 // Withdraw the whole reward balance of a key stake address into the wallet
@@ -3235,11 +3243,15 @@ export async function withdrawGenericStake(options: WithdrawGenericStakeOptions)
   if (options.retry && !options.stakeKey) {
     throw new Error("Can't submit a generic stake withdrawal without the stake key");
   }
-  // Fail now rather than after every retry
-  await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
-  let change = await findChange(options.provider, options.walletAddress, 2_000_000n);
+  // Fail now rather than after every retry, unless an earlier run journaled a
+  // withdrawal, which may already have emptied the balance
+  if (!options.journal?.get("0")) {
+    await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
+  }
+  let change = await journaledAnchor(options.journal, "0", () => findChange(options.provider, options.walletAddress, 2_000_000n));
+  let log = options.journal && { journal: options.journal, key: "0", plan: {} };
 
-  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-generic-stake", undefined, async () => {
+  let tx = await submitOrPrint(options.blaze, options.retry, change, options.txLogDir, "withdraw-generic-stake", log, async () => {
     // Looked up on every attempt, since the balance changes each epoch
     let withdrawn = await balanceToWithdraw(options.rewardBalance, options.stakeAddress);
     const tx = options.blaze.newTransaction();
@@ -3257,9 +3269,10 @@ export async function withdrawGenericStake(options: WithdrawGenericStakeOptions)
 
 // Adds the stake key's witness to any already on the transaction
 async function signWithStakeKey(tx: Transaction, key: Ed25519PrivateKey) {
-  const sig = blazeSignMessage(HexBlob(tx.getId()), key.hex());
+  // The key's own sign handles extended keys as well as normal ones
+  const sig = await key.sign(HexBlob(tx.getId()));
   const stakePublicKey = await key.toPublic();
-  const stakeVkw = new VkeyWitness(stakePublicKey.hex(), sig);
+  const stakeVkw = new VkeyWitness(stakePublicKey.hex(), sig.hex());
   let tws = tx.witnessSet();
   let vkeys = tws.vkeys()?.toCore() ?? [];
   tws.setVkeys(CborSet.fromCore([...vkeys, stakeVkw.toCore()], VkeyWitness.fromCore));
@@ -3382,11 +3395,7 @@ function writeStakingRewards(path: string | undefined, stakeAddress: string, wit
 
 async function doWithdrawGenericStake(argv: any) {
   let { blaze, provider } = await setupBlaze(argv);
-  let stakeKey = undefined;
-  if (argv.stakeKeyFile) {
-    let stakeKeyHex = fs.readFileSync(argv.stakeKeyFile, "utf8").trim();
-    stakeKey = Core.Ed25519PrivateKey.fromNormalHex(Ed25519PrivateNormalKeyHex(stakeKeyHex));
-  }
+  let stakeKey = argv.stakeKeyFile ? await readStakeKey(fileRunStore(), argv.stakeKeyFile) : undefined;
   let { withdrawn, withheld } = await withdrawGenericStake({
     blaze,
     provider,

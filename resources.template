@@ -51,6 +51,13 @@ Resources:
     Properties:
       Name: sundae-v3-revenue-pipeline/v3-revenue-pipeline-blockfrost-key
       Description: A Blockfrost key for the pipeline
+  GenericStakeSigningKey:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: sundae-v3-revenue-pipeline/generic-stake-signing-key
+      Description: The generic stake address's signing key, so the pipeline can sign and submit the generic stake withdrawal itself
   LambdaRole:
     Type: AWS::IAM::Role
     Properties:
@@ -84,6 +91,7 @@ Resources:
                   - !Ref TreasurySigningKey
                   - !Ref V3RevenuePipelineWalletSigningKey
                   - !Ref V3RevenuePipelineBlockfrostKey
+                  - !Ref GenericStakeSigningKey
 
   BunRuntimeLayer:
     Type: AWS::Lambda::LayerVersion

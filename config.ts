@@ -47,13 +47,17 @@ export interface NetworkConfig {
   allowPartialAllowance?: boolean,
   // Skip the pool stake withdrawal, counting its rewards as zero
   skipPoolStakeWithdrawal?: boolean,
+  // The signing key for the "generic" stake address. If configured, the
+  // pipeline will sign and submit the generic stake withdrawal rather
+  // than leaving it for the co-signer.
+  stakeKeyFile?: string,
 }
 
 const KEYS = [
   "network", "walletAddress", "withheldAddress", "signers", "sundaeAssetId", "v3", "stable",
   "genericStakeAddress", "poolStakeAddress", "preferredPoolsFile", "scooperAddressesFile",
   "delegatedScoopersFile", "tokenHoldersDestination", "yieldFarmingDestination", "txLogDir", "skeyFile", "adminSkeyFile", "blockfrostKeyFile", "allowPartialAllowance",
-  "skipPoolStakeWithdrawal",
+  "skipPoolStakeWithdrawal", "stakeKeyFile",
 ];
 const PROTOCOL_KEYS = ["poolAddress", "references", "blueprint", "skipPools"];
 
@@ -128,6 +132,7 @@ export function applyConfig(argv: Record<string, any>, config: NetworkConfig): R
     blockfrostKeyFile: config.blockfrostKeyFile,
     allowPartialAllowance: config.allowPartialAllowance,
     skipPoolStakeWithdrawal: config.skipPoolStakeWithdrawal,
+    stakeKeyFile: config.stakeKeyFile,
   };
   // Flags whose meaning depends on the command
   if (argv.autoWithdrawRewards) {

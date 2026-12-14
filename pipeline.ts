@@ -53,6 +53,7 @@ import {
   submitAndAwaitWithRetry,
   payoutChangeNeeded,
   readReferences,
+  readStakeKey,
   readSettingsDatum,
   setupBlaze,
   setupBlazeWithStore,
@@ -82,7 +83,9 @@ export interface RunRecord {
   conversion?: { ada: string },
   // No txId when the withdrawal was skipped
   poolStakeWithdrawal?: { txId?: string, withdrawn: string, withheld: string },
-  genericStakeWithdrawal?: { txId: string, tx: string, withdrawn: string },
+  // submitted when the pipeline signed it with the stake key and submitted it,
+  // rather than leaving it for the co-signer
+  genericStakeWithdrawal?: { txId: string, tx: string, withdrawn: string, submitted?: boolean },
   // Stage 2
   genericStakeConfirmed?: { txId: string },
   report?: string,
@@ -126,6 +129,9 @@ export interface PipelineContext {
   v3: ProtocolContext,
   stable: ProtocolContext,
   genericStakeAddress: Core.RewardAccount | undefined,
+  // With the generic stake address's key, the pipeline signs and submits the
+  // generic stake withdrawal itself; without it, the co-signer does
+  stakeKey: Core.Ed25519PrivateKey | undefined,
   poolStakeAddress: Core.RewardAccount,
   preferredPools: Record<string, { pool: string }>,
   // As in scooper-addresses.json and delegated-scoopers.json
@@ -283,23 +289,27 @@ export async function runStage1(ctx: PipelineContext, month: string): Promise<Co
   if (!ctx.genericStakeAddress) {
     return undefined;
   }
-  let generic = await step(ctx, record, "genericStakeWithdrawal", () => buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress!));
-  return Core.Transaction.fromCbor(Core.TxCBOR(generic.tx));
+  let generic = await step(ctx, record, "genericStakeWithdrawal", () =>
+    buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress!, ctx.stakeKey, stepJournal(ctx, record, "genericStakeWithdrawal")));
+  // Only one the co-signer has yet to sign and submit is returned
+  return generic.submitted ? undefined : Core.Transaction.fromCbor(Core.TxCBOR(generic.tx));
 }
 
-async function buildGenericStakeWithdrawal(ctx: PipelineContext, stakeAddress: Core.RewardAccount): Promise<NonNullable<RunRecord["genericStakeWithdrawal"]>> {
+// With the stake key, signed and submitted, returning once it's confirmed;
+// without it, built for the co-signer, who has the key, to sign and submit
+async function buildGenericStakeWithdrawal(ctx: PipelineContext, stakeAddress: Core.RewardAccount, stakeKey: Core.Ed25519PrivateKey | undefined, journal?: Journal): Promise<NonNullable<RunRecord["genericStakeWithdrawal"]>> {
   let { tx, withdrawn } = await withdrawGenericStake({
     blaze: ctx.blaze,
     provider: ctx.provider,
     walletAddress: ctx.walletAddress,
     stakeAddress,
     rewardBalance: ctx.rewardBalance,
-    // Built for the co-signer, who has the stake key
-    stakeKey: undefined,
-    retry: undefined,
+    stakeKey,
+    retry: stakeKey ? ctx.retry : undefined,
     txLogDir: ctx.txLogDir,
+    journal: stakeKey ? journal : undefined,
   });
-  return { txId: tx.getId(), tx: tx.toCbor(), withdrawn: withdrawn.toString() };
+  return { txId: tx.getId(), tx: tx.toCbor(), withdrawn: withdrawn.toString(), ...(stakeKey ? { submitted: true } : {}) };
 }
 
 // Replaces a generic stake withdrawal that can no longer land, e.g. because an
@@ -315,10 +325,14 @@ export async function rebuildGenericStakeWithdrawal(ctx: PipelineContext): Promi
   if (record.genericStakeConfirmed) {
     throw new Error(`The generic stake withdrawal ${record.genericStakeConfirmed.txId} is already confirmed`);
   }
+  if (record.genericStakeWithdrawal.submitted) {
+    throw new Error(`The generic stake withdrawal ${record.genericStakeWithdrawal.txId} was signed with the stake key and confirmed; run stage 2`);
+  }
   if (await ctx.provider.awaitTransactionConfirmation(Core.TransactionId(record.genericStakeWithdrawal.txId), 0)) {
     throw new Error(`The generic stake withdrawal ${record.genericStakeWithdrawal.txId} landed; run stage 2`);
   }
-  record.genericStakeWithdrawal = await buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress);
+  // Always for the co-signer: one the pipeline submitted is refused above
+  record.genericStakeWithdrawal = await buildGenericStakeWithdrawal(ctx, ctx.genericStakeAddress, undefined);
   await ctx.store.writeJSON(ctx.runFilePath, record);
   return Core.Transaction.fromCbor(Core.TxCBOR(record.genericStakeWithdrawal.tx));
 }
@@ -437,6 +451,20 @@ export async function runStage2(ctx: PipelineContext, scooperCsv: (() => string)
   return paid.txId;
 }
 
+// A stake key that isn't the generic stake address's would only be found out
+// when its withdrawal failed on every attempt
+export async function checkStakeKey(stakeKey: Core.Ed25519PrivateKey, genericStakeAddress: Core.RewardAccount | undefined) {
+  if (!genericStakeAddress) {
+    throw new Error("stakeKeyFile was given, but there's no genericStakeAddress for it to sign for");
+  }
+  let keyHash = (await (await stakeKey.toPublic()).hash()).hex();
+  // A reward address keeps its stake credential in paymentPart
+  let credential = Core.Address.fromBech32(genericStakeAddress).getProps().paymentPart;
+  if (credential?.type != Core.CredentialType.KeyHash || credential.hash != keyHash) {
+    throw new Error(`The stake key in stakeKeyFile (key hash ${keyHash}) isn't the key of ${genericStakeAddress}`);
+  }
+}
+
 // The pipeline context for a config, on the real network
 export async function cliContext(argv: any, config: NetworkConfig, store: RunStore, runFilePath: string, approver: Approver): Promise<PipelineContext> {
   let { blaze, provider } = await setupBlazeWithStore(store, argv);
@@ -472,6 +500,11 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
   if (delegatedScoopers === undefined) {
     throw new Error(`The delegated scoopers file ${argv.delegatedScoopersFile} wasn't found`);
   }
+  let genericStakeAddress = config.genericStakeAddress as Core.RewardAccount | undefined;
+  let stakeKey = argv.stakeKeyFile ? await readStakeKey(store, argv.stakeKeyFile) : undefined;
+  if (stakeKey) {
+    await checkStakeKey(stakeKey, genericStakeAddress);
+  }
   return {
     network: config.network,
     blaze,
@@ -482,7 +515,8 @@ export async function cliContext(argv: any, config: NetworkConfig, store: RunSto
     sundaeAssetId: configured("sundaeAssetId"),
     v3: await protocol(config.v3, "v3"),
     stable: await protocol(config.stable, "stable"),
-    genericStakeAddress: config.genericStakeAddress as Core.RewardAccount | undefined,
+    genericStakeAddress,
+    stakeKey,
     poolStakeAddress: required(config.poolStakeAddress, "poolStakeAddress") as Core.RewardAccount,
     preferredPools,
     scooperAddressesJson,
@@ -523,7 +557,7 @@ if (import.meta.main) {
     if (tx) {
       console.log(`Stage 1 done. Once the co-signer has signed and submitted the generic stake withdrawal, run stage 2: ${tx.toCbor()}`);
     } else {
-      console.log("Stage 1 done. There's no generic stake withdrawal, so run stage 2.");
+      console.log("Stage 1 done. Nothing is waiting on the co-signer, so run stage 2.");
     }
   } else if (argv.stage == 2) {
     await runStage2(ctx, argv.scooperCsv ? () => fs.readFileSync(argv.scooperCsv, "utf8") : undefined);

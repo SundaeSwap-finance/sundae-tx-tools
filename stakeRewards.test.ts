@@ -5,9 +5,11 @@ import { Core } from "@blaze-cardano/sdk";
 import {
   POOL_STAKE_TREASURY_AMOUNT,
   makeChangeUtxos,
+  readStakeKey,
   withdrawGenericStake,
   withdrawPoolStakeRewards,
   type RewardBalance,
+  type RunStore,
 } from "./index.ts";
 import { STABLE_TOKEN, setTreasuryAllowance, blueprint, makeWorld, type World } from "./testFixtures.ts";
 
@@ -172,6 +174,62 @@ describe("withdrawGenericStake", () => {
     world.emulator.accounts.set(stakeAddress, { balance: 0n });
     await expect(run()).rejects.toThrow(/No rewards to withdraw/);
     expect(world.provider.submissions.length).toBe(0);
+  });
+
+  it("signs with an extended stake key, as derived from a mnemonic", async () => {
+    stakeKey = extendedKey();
+    let hash = (await stakeKey.toPublic()).hash().hex();
+    stakeAddress = Core.RewardAccount.fromCredential({ type: Core.CredentialType.KeyHash, hash: Hash28ByteBase16(hash) }, NetworkId.Testnet);
+    world.emulator.accounts.set(stakeAddress, { balance: 1_234_000_000n });
+
+    let { withdrawn } = await run();
+    expect(withdrawn).toBe(1_234_000_000n);
+    expect(world.emulator.accounts.get(stakeAddress)?.balance).toBe(0n);
+  });
+});
+
+// A valid BIP32-Ed25519 extended key: kL clamped, with the third highest bit clear
+function extendedKey(): Core.Ed25519PrivateKey {
+  let bytes = crypto.randomBytes(64);
+  bytes[0] &= 0b11111000;
+  bytes[31] &= 0b00011111;
+  bytes[31] |= 0b01000000;
+  return Core.Ed25519PrivateKey.fromExtendedHex(Core.Ed25519PrivateExtendedKeyHex(bytes.toString("hex")));
+}
+
+describe("readStakeKey", () => {
+  function store(contents: string | undefined): RunStore {
+    return {
+      read: async () => undefined,
+      write: async () => {},
+      readJSON: async () => undefined,
+      writeJSON: async () => {},
+      readSecret: async () => contents,
+    };
+  }
+  let envelope = (cborHex: string) => JSON.stringify({ type: "StakeSigningKeyShelley_ed25519", description: "Stake Signing Key", cborHex });
+  let publicHex = async (key: Core.Ed25519PrivateKey) => (await key.toPublic()).hex();
+
+  it("refuses a bare hex key", async () => {
+    await expect(readStakeKey(store(crypto.randomBytes(32).toString("hex")), "k")).rejects.toThrow();
+  });
+
+  it("reads a normal cardano-cli signing key", async () => {
+    let hex = crypto.randomBytes(32).toString("hex");
+    let key = await readStakeKey(store(envelope("5820" + hex)), "k");
+    expect(await publicHex(key)).toBe(await publicHex(Core.Ed25519PrivateKey.fromNormalHex(Core.Ed25519PrivateNormalKeyHex(hex))));
+  });
+
+  it("reads an extended cardano-cli signing key", async () => {
+    let extended = extendedKey();
+    // kL || kR || public key || chain code
+    let cborHex = "5880" + extended.hex() + (await publicHex(extended)) + crypto.randomBytes(32).toString("hex");
+    let key = await readStakeKey(store(envelope(cborHex)), "k");
+    expect(await publicHex(key)).toBe(await publicHex(extended));
+  });
+
+  it("says when the key isn't there", async () => {
+    await expect(readStakeKey(store(undefined), "missing-key")).rejects.toThrow(/signing key not found: missing-key/);
   });
 });
 
